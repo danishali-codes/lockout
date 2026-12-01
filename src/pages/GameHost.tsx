@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import pb from "@/pb";
@@ -21,6 +21,8 @@ import { activeTeamIds, isTopTied, lowestScoringTeam, normalizeGameMode } from "
 
 export default function GameHost({ solo = false }: { solo?: boolean } = {}) {
   const { uniqueID } = useParams();
+  const [searchParams] = useSearchParams();
+  const cohostCode = searchParams.get("cohost")?.trim() || null;
   const [confirmEndOpen, setConfirmEndOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
@@ -89,35 +91,38 @@ export default function GameHost({ solo = false }: { solo?: boolean } = {}) {
     startTiebreaker,
     revealTiebreaker,
     endTiebreaker,
-  } = useHostGame(uniqueID);
+  } = useHostGame(uniqueID, cohostCode);
+
+  const shortcutHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  shortcutHandlerRef.current = (e: KeyboardEvent) => {
+    const action = resolveHostShortcut({
+      key: e.key,
+      targetTag: (e.target as HTMLElement | null)?.tagName,
+      hasActiveQuestion: Boolean(selectedTile),
+      isModalOpen: shortcutsOpen,
+    });
+    if (!action) return;
+    if (action === "toggleBuzzer") {
+      e.preventDefault();
+      void toggleBuzzer(!game?.buzzerUnlocked);
+    } else if (action === "revealAnswer") {
+      void revealAnswer();
+    } else if (action === "doneQuestion") {
+      void clearQuestion();
+    } else if (action === "clearBuzzers") {
+      void clearBuzzers();
+    } else if (action === "togglePause") {
+      void togglePause();
+    } else if (action === "toggleHelp") {
+      setShortcutsOpen((o) => !o);
+    }
+  };
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const action = resolveHostShortcut({
-        key: e.key,
-        targetTag: (e.target as HTMLElement | null)?.tagName,
-        hasActiveQuestion: Boolean(selectedTile),
-        isModalOpen: shortcutsOpen,
-      });
-      if (!action) return;
-      if (action === "toggleBuzzer") {
-        e.preventDefault();
-        void toggleBuzzer(!game?.buzzerUnlocked);
-      } else if (action === "revealAnswer") {
-        void revealAnswer();
-      } else if (action === "doneQuestion") {
-        void clearQuestion();
-      } else if (action === "clearBuzzers") {
-        void clearBuzzers();
-      } else if (action === "togglePause") {
-        void togglePause();
-      } else if (action === "toggleHelp") {
-        setShortcutsOpen((o) => !o);
-      }
-    };
+    const onKeyDown = (e: KeyboardEvent) => shortcutHandlerRef.current(e);
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, []);
 
   const rowCount = Math.max(0, ...questions.map((qs) => qs.length));
   const values = effectiveBoardValues(game?.values, rowCount, settings);
@@ -146,7 +151,10 @@ export default function GameHost({ solo = false }: { solo?: boolean } = {}) {
     return <div className="p-8 text-foreground bg-background min-h-screen">Loading Host View...</div>;
   }
 
-  if (game.host && game.host !== pb.authStore.record?.id) {
+  const isOwner = !game.host || game.host === pb.authStore.record?.id;
+  const isCohost = !isOwner && Boolean(cohostCode);
+
+  if (!isOwner && !isCohost) {
     return (
       <div className="min-h-screen bg-background bg-animated-gradient text-foreground flex items-center justify-center p-8">
         <div className="bg-card/60 backdrop-blur-md p-8 rounded-2xl border border-border/50 shadow-xl max-w-md text-center">
@@ -169,6 +177,7 @@ export default function GameHost({ solo = false }: { solo?: boolean } = {}) {
       <ReconnectingBadge show={!connected} />
       <HostHeader
         uniqueID={uniqueID}
+        isCohost={isCohost}
         onCopyError={setActionError}
         soundMuted={Boolean(settings.sound?.muted)}
         onToggleSound={() => {
@@ -184,16 +193,20 @@ export default function GameHost({ solo = false }: { solo?: boolean } = {}) {
         paused={Boolean(game.paused)}
         onTogglePause={() => void togglePause()}
         onOpenShortcuts={() => setShortcutsOpen(true)}
-        onCopyCohostLink={async () => {
-          try {
-            const code = await ensureCohostCode();
-            if (!code) return;
-            const url = `${window.location.origin}/game/${uniqueID}/host?cohost=${code}`;
-            await navigator.clipboard.writeText(url);
-          } catch {
-            setActionError("Could not copy co-host link to clipboard.");
-          }
-        }}
+        onCopyCohostLink={
+          isOwner
+            ? async () => {
+                try {
+                  const code = await ensureCohostCode();
+                  if (!code) return;
+                  const url = `${window.location.origin}/game/${uniqueID}/host?cohost=${code}`;
+                  await navigator.clipboard.writeText(url);
+                } catch {
+                  setActionError("Could not copy co-host link to clipboard.");
+                }
+              }
+            : undefined
+        }
       />
 
       {solo && (
@@ -226,24 +239,28 @@ export default function GameHost({ solo = false }: { solo?: boolean } = {}) {
         <div className="w-full lg:w-1/2 flex flex-col min-h-[60vh]">
           {!selectedTile && !allInOpen && !allInPhase && (
             <div className="flex flex-wrap gap-3 mb-3">
-              <Button
-                variant={markingWildcards ? "brand" : "secondary"}
-                aria-pressed={markingWildcards}
-                onClick={() => setMarkingWildcards((m) => !m)}
-                className="font-bold"
-              >
-                {markingWildcards ? "Done marking Wildcards" : "Mark Wildcards"}
-              </Button>
-              <Button
-                variant="secondary"
-                className="font-bold"
-                onClick={() => {
-                  setMarkingWildcards(false);
-                  setAllInOpen(true);
-                }}
-              >
-                All In
-              </Button>
+              {settings.wildcardEnabled && (
+                <Button
+                  variant={markingWildcards ? "brand" : "secondary"}
+                  aria-pressed={markingWildcards}
+                  onClick={() => setMarkingWildcards((m) => !m)}
+                  className="font-bold"
+                >
+                  {markingWildcards ? "Done marking Wildcards" : "Mark Wildcards"}
+                </Button>
+              )}
+              {settings.allInEnabled && (
+                <Button
+                  variant="secondary"
+                  className="font-bold"
+                  onClick={() => {
+                    setMarkingWildcards(false);
+                    setAllInOpen(true);
+                  }}
+                >
+                  All In
+                </Button>
+              )}
               <Button variant="outline" className="ml-auto" onClick={() => setConfirmEndOpen(true)}>
                 End game
               </Button>
@@ -309,7 +326,7 @@ export default function GameHost({ solo = false }: { solo?: boolean } = {}) {
                 onRevealAnswer={revealAnswer}
                 onCancel={cancelQuestion}
                 onDone={clearQuestion}
-                onEditQuestion={editActiveQuestion}
+                onEditQuestion={isOwner ? editActiveQuestion : undefined}
               />
             )}
           </AnimatePresence>
@@ -336,7 +353,7 @@ export default function GameHost({ solo = false }: { solo?: boolean } = {}) {
           />
           )}
 
-          {!solo && pendingRegistrations.length > 0 && (
+          {!solo && isOwner && pendingRegistrations.length > 0 && (
             <div className="bg-card/60 backdrop-blur-md p-4 rounded-2xl border border-accent/40 shadow-lg space-y-2" data-testid="host-team-requests">
               <h3 className="text-sm uppercase tracking-wider font-bold text-accent">
                 Team Join Requests ({pendingRegistrations.length})

@@ -55,7 +55,8 @@ export async function loginAsHost(page: Page) {
 export async function createGameViaUI(page: Page, teams: string[] = TEAMS.slice(0, 2), template = TEMPLATE_TITLE) {
   for (const t of teams) await page.getByRole("button", { name: t, exact: true }).click();
   await page.getByRole("combobox").first().click();
-  await page.getByRole("option", { name: new RegExp(`^${template}`) }).click();
+  const escaped = template.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  await page.getByRole("option", { name: new RegExp(`^${escaped} \\((?:Yours|by )`) }).click();
   await page.getByRole("button", { name: "Start Game" }).click();
   await page.waitForURL(/\/game\/[A-Z0-9]+\/host$/);
   const code = page.url().match(/\/game\/([A-Z0-9]+)\/host$/)![1];

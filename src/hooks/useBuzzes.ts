@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import pb from "@/pb";
 import { currentQueue, type Buzz } from "@/lib/buzzes";
 
@@ -6,19 +6,26 @@ import { currentQueue, type Buzz } from "@/lib/buzzes";
  * Live buzz queue for one game and round, in server order.
  *
  * Subscribes once per game (and again when `reloadKey` changes, e.g. after a
- * reconnect) and keeps every buzz it sees; the round only filters. Changing
- * the subscription on every round meant unsubscribing and resubscribing the
- * same topic in quick succession, which could drop events.
+ * reconnect) and prunes buzzes from earlier rounds so the list stays bounded.
  */
 export function useBuzzes(gameId: string | undefined, round: number, reloadKey = 0) {
   const [all, setAll] = useState<Buzz[]>([]);
+  const roundRef = useRef(round);
+  roundRef.current = round;
 
   const add = (incoming: Buzz[]) =>
     setAll((prev) => {
-      const byId = new Map(prev.map((x) => [x.id, x]));
-      for (const x of incoming) byId.set(x.id, x);
+      const minRound = roundRef.current;
+      const byId = new Map(prev.filter((x) => x.round >= minRound).map((x) => [x.id, x]));
+      for (const x of incoming) {
+        if (x.round >= minRound) byId.set(x.id, x);
+      }
       return [...byId.values()];
     });
+
+  useEffect(() => {
+    setAll((prev) => prev.filter((x) => x.round >= round));
+  }, [round]);
 
   useEffect(() => {
     setAll([]);

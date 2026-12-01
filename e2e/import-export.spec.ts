@@ -33,9 +33,9 @@ test("import the sample CSV and play a question from it", async ({ page: host, b
 
   await host.getByRole("button", { name: "100", exact: true }).first().click();
   await expect(host.getByText("What is the closest star to Earth?")).toBeVisible();
-  await expect(tv.page.getByText("What is the closest star to Earth?")).toBeVisible();
+  await expect(tv.page.getByRole("heading", { name: "What is the closest star to Earth?" })).toBeVisible();
   await host.getByRole("button", { name: "Reveal Answer on Board" }).click();
-  await expect(tv.page.getByText("The Sun")).toBeVisible();
+  await expect(tv.page.getByTestId("tv-answer")).toHaveText("The Sun");
   await tv.ctx.close();
 });
 

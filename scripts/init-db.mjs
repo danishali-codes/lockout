@@ -56,16 +56,38 @@ const TEAM_RULES = {
   viewRule: "",
 };
 
-// Games: anyone can read (the TV board and phones aren't logged in). Only the
-// game's host can change or delete it. Guests can't write to a game at all;
-// phones buzz by creating a `buzzes` record. `buzzerQueue` is kept (read-only,
-// no longer written) for one release so old clients don't crash.
-const GAME_RULES = {
+// Co-host header check: codes live in `game_cohosts` (readable only by the
+// host) so guests inspecting `games` cannot steal them. Uses the back-relation
+// `game_cohosts_via_game` so each game only checks its own co-host record.
+const COHOST_HEADER = '@request.headers.x_cohost_code != ""';
+const COHOST_FOR_GAME_ID = `(${COHOST_HEADER} && game_cohosts_via_game.code ?= @request.headers.x_cohost_code)`;
+const COHOST_FOR_GAME_REF = `(${COHOST_HEADER} && game.game_cohosts_via_game.code ?= @request.headers.x_cohost_code)`;
+
+const GAME_INITIAL_RULES = {
   listRule: "",
   viewRule: "",
   createRule: owns("host"),
   updateRule: `${owns("host")} && ${keepsOwner("host")}`,
   deleteRule: owns("host"),
+};
+
+// Games: anyone can read (the TV board and phones aren't logged in). Only the
+// game's host (or a co-host presenting a valid secret code via header) can
+// update it, and only the host can delete it or hold ownership. Guests can't
+// write to a game at all; phones buzz by creating a `buzzes` record.
+// `buzzerQueue` is kept (read-only, no longer written) for one release so old
+// clients don't crash.
+const GAME_RULES = {
+  ...GAME_INITIAL_RULES,
+  updateRule: `(${owns("host")} && ${keepsOwner("host")}) || (${COHOST_FOR_GAME_ID} && @request.body.host:isset = false && @request.body.cohostCode:isset = false)`,
+};
+
+const COHOST_RULES = {
+  listRule: "game.host = @request.auth.id",
+  viewRule: "game.host = @request.auth.id",
+  createRule: "game.host = @request.auth.id",
+  updateRule: "game.host = @request.auth.id",
+  deleteRule: "game.host = @request.auth.id",
 };
 
 const HISTORY_RULES = {
@@ -90,19 +112,22 @@ const BUZZ_RULES = {
 };
 
 // All In wagers: phones (guests) place one wager per team while the game is
-// in its wager phase. Only the host can see them until the reveal starts.
+// in its wager phase. Only the host/co-host can see them until the reveal starts.
 const WAGER_RULES = {
-  listRule: 'game.host = @request.auth.id || game.allInPhase = "reveal" || game.allInPhase = "done"',
-  viewRule: 'game.host = @request.auth.id || game.allInPhase = "reveal" || game.allInPhase = "done"',
+  listRule: `game.host = @request.auth.id || game.allInPhase = "reveal" || game.allInPhase = "done" || ${COHOST_FOR_GAME_REF}`,
+  viewRule: `game.host = @request.auth.id || game.allInPhase = "reveal" || game.allInPhase = "done" || ${COHOST_FOR_GAME_REF}`,
   createRule: 'game.allInPhase = "wager" && game.teams.id ?= team && amount >= 0',
   updateRule: null,
   deleteRule: null,
 };
 
+// Submitted answers (MC / typed / estimation): hidden from other players until
+// the host reveals the answer, and only accepted for the active question/round.
 const ANSWER_RULES = {
-  listRule: "",
-  viewRule: "",
-  createRule: "game.teams.id ?= team && value != ''",
+  listRule: `game.host = @request.auth.id || game.showAnswer = true || ${COHOST_FOR_GAME_REF}`,
+  viewRule: `game.host = @request.auth.id || game.showAnswer = true || ${COHOST_FOR_GAME_REF}`,
+  createRule:
+    "game.teams.id ?= team && question = game.currentActiveQuestion && round = game.buzzRound && game.showAnswer = false && value != ''",
   updateRule: null,
   deleteRule: null,
 };
@@ -219,6 +244,8 @@ const COLLECTIONS = [
   {
     name: "games",
     rules: GAME_RULES,
+    initialRules: GAME_INITIAL_RULES,
+    deferredRules: true,
     fields: [
       { name: "title", type: "text" },
       { name: "uniqueID", type: "text", required: true },
@@ -266,6 +293,17 @@ const COLLECTIONS = [
     ],
     indexes: [
       "CREATE UNIQUE INDEX `idx_games_unique_id` ON `games` (`uniqueID`)",
+    ],
+  },
+  {
+    name: "game_cohosts",
+    rules: COHOST_RULES,
+    fields: [
+      relation("game", "games", { single: true, required: true, cascade: true }),
+      { name: "code", type: "text", required: true },
+    ],
+    indexes: [
+      "CREATE UNIQUE INDEX `idx_game_cohosts_game` ON `game_cohosts` (`game`)",
     ],
   },
   {
@@ -358,9 +396,10 @@ async function findCollection(name) {
   }
 }
 
+const createdCollections = new Set();
+
 async function upsert(def) {
   const isUsers = def.name === "users";
-  const nameToUse = isUsers ? "_pb_users_auth_" : def.name;
 
   if (isUsers) {
       ids["users"] = "_pb_users_auth_";
@@ -373,6 +412,7 @@ async function upsert(def) {
 
   if (!existing && !isUsers) {
     console.log(`+ create ${def.name} (${desired.length} fields)`);
+    createdCollections.add(def.name);
     if (DRY_RUN) {
       ids[def.name] = `<new:${def.name}>`;
       return;
@@ -382,7 +422,7 @@ async function upsert(def) {
       type: "base",
       fields: desired,
       indexes: def.indexes || [],
-      ...def.rules,
+      ...(def.initialRules ?? def.rules),
     });
     ids[def.name] = created.id;
     return;
@@ -409,26 +449,48 @@ async function upsert(def) {
   }
 
   const differentRules = Object.keys(def.rules).filter((k) => existing[k] !== def.rules[k]);
-  const ruleChanges = SYNC_RULES ? differentRules : [];
-  if (!SYNC_RULES && differentRules.length) {
+  const ruleChanges = SYNC_RULES && !def.deferredRules ? differentRules : [];
+  if (!SYNC_RULES && differentRules.length && !def.deferredRules) {
     console.warn(`! ${def.name}: ${differentRules.join(", ")} differ from this script (re-run with --sync-rules to apply)`);
   }
 
   const haveIndexes = new Set((existing.indexes || []).map(indexName));
   const missingIndexes = (def.indexes || []).filter((sql) => !haveIndexes.has(indexName(sql)));
 
-  if (!missing.length && !ruleChanges.length && !missingIndexes.length) {
+  if (!missing.length && !ruleChanges.length && !missingIndexes.length && (!def.deferredRules || !differentRules.length)) {
     console.log(`= ${def.name} already up to date`);
     return;
   }
   if (missing.length) console.log(`~ ${def.name}: add ${missing.map((f) => f.name).join(", ")}`);
   if (missingIndexes.length) console.log(`~ ${def.name}: add index ${missingIndexes.map(indexName).join(", ")}`);
   if (ruleChanges.length) console.log(`~ ${def.name}: update ${ruleChanges.join(", ")}`);
-  if (!DRY_RUN) {
+  if (!DRY_RUN && (missing.length || missingIndexes.length || ruleChanges.length)) {
     const patch = {};
     if (missing.length) patch.fields = [...existing.fields, ...missing];
     if (missingIndexes.length) patch.indexes = [...(existing.indexes || []), ...missingIndexes];
     for (const k of ruleChanges) patch[k] = def.rules[k];
+    await pb.collections.update(existing.id, patch);
+  }
+}
+
+async function applyDeferredRules(def) {
+  if (!def.deferredRules) return;
+  if (DRY_RUN && createdCollections.has(def.name)) return;
+  const existing = await findCollection(def.name);
+  if (!existing) return;
+  const differentRules = Object.keys(def.rules).filter((k) => existing[k] !== def.rules[k]);
+  if (!differentRules.length) return;
+  const shouldApply = createdCollections.has(def.name) || SYNC_RULES;
+  if (!shouldApply) {
+    console.warn(`! ${def.name}: ${differentRules.join(", ")} differ from this script (re-run with --sync-rules to apply)`);
+    return;
+  }
+  if (!createdCollections.has(def.name)) {
+    console.log(`~ ${def.name}: update ${differentRules.join(", ")}`);
+  }
+  if (!DRY_RUN) {
+    const patch = {};
+    for (const k of differentRules) patch[k] = def.rules[k];
     await pb.collections.update(existing.id, patch);
   }
 }
@@ -475,6 +537,9 @@ async function main() {
 
   for (const def of COLLECTIONS) {
     await upsert(def);
+  }
+  for (const def of COLLECTIONS) {
+    await applyDeferredRules(def);
   }
 
   await backfillGameHosts();

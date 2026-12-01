@@ -6,6 +6,7 @@ import QrJoinButton from "@/components/QrJoinButton";
 type Props = {
   uniqueID: string | undefined;
   onCopyError: (message: string) => void;
+  isCohost?: boolean;
   soundMuted?: boolean;
   onToggleSound?: () => void;
   paused?: boolean;
@@ -17,6 +18,7 @@ type Props = {
 export default function HostHeader({
   uniqueID,
   onCopyError,
+  isCohost,
   soundMuted,
   onToggleSound,
   paused,
@@ -40,7 +42,17 @@ export default function HostHeader({
 
   return (
     <div className="flex flex-wrap justify-between items-center gap-4 mb-6 bg-card/60 backdrop-blur-md p-4 rounded-xl border border-border/50 shadow-md">
-      <h1 className="text-2xl md:text-3xl font-bold text-accent drop-shadow-sm">Host Dashboard</h1>
+      <div className="flex items-center gap-3">
+        <h1 className="text-2xl md:text-3xl font-bold text-accent drop-shadow-sm">Host Dashboard</h1>
+        {isCohost && (
+          <span
+            className="text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-accent/20 text-accent border border-accent/40"
+            data-testid="cohost-badge"
+          >
+            Co-Host
+          </span>
+        )}
+      </div>
       <div className="flex flex-wrap items-center gap-2">
         {onTogglePause && (
           <Button
