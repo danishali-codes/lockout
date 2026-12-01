@@ -33,7 +33,7 @@ export type SelectedTile = {
   questionData: BoardQuestion;
 };
 
-export function useHostGame(uniqueID: string | undefined) {
+export function useHostGame(uniqueID: string | undefined, cohostCode?: string | null) {
   const [game, setGame] = useState<GameRecord | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [categories, setCategories] = useState<string[]>([]);
@@ -50,6 +50,7 @@ export function useHostGame(uniqueID: string | undefined) {
   const [scorePending, setScorePending] = useState(false);
   const scoreInFlightRef = useRef(false);
 
+  const cohostHeaders = cohostCode ? { "x-cohost-code": cohostCode } : undefined;
   const { connected, reloadKey } = useLiveConnection();
   const rawBuzzQueue = useBuzzes(game?.id, game?.buzzRound ?? 0, reloadKey);
   const settings = normalizeSettings(game?.settings);
@@ -57,8 +58,8 @@ export function useHostGame(uniqueID: string | undefined) {
   const buzzQueue = rawBuzzQueue.filter((b) => !passedTeams.includes(b.team));
   const allInPhase: string = game?.allInPhase || "";
   const allIn: AllInState = game?.allIn || {};
-  const wagers = useWagers(game?.id, !!allInPhase, `${allInPhase}-${reloadKey}`);
-  const answers = useAnswers(game?.id, selectedTile?.questionData.id, game?.buzzRound ?? 0, reloadKey);
+  const wagers = useWagers(game?.id, !!allInPhase, `${allInPhase}-${reloadKey}`, cohostCode);
+  const answers = useAnswers(game?.id, selectedTile?.questionData.id, game?.buzzRound ?? 0, reloadKey, cohostCode);
   const registrations = useTeamRegistrations(game?.id, reloadKey);
   const pendingRegistrations = registrations.filter((r) => r.status === "pending");
   const scores: TeamScore[] = game?.teamScores || [];
@@ -104,11 +105,37 @@ export function useHostGame(uniqueID: string | undefined) {
     );
   });
 
+  // Keep selectedTile synchronized when another host/co-host opens or closes a question.
+  useEffect(() => {
+    if (!game) return;
+    const activeId = game.currentActiveQuestion;
+    if (!activeId) {
+      setSelectedTile(null);
+      return;
+    }
+    const scaled = scaleQuestions(questions, roundMultiplier(game.settings, game.round));
+    const pos = findQuestionPosition(scaled, activeId);
+    if (pos) {
+      setSelectedTile((prev) =>
+        prev?.questionData.id === pos.questionData.id &&
+        prev.value === pos.value &&
+        prev.questionData.question === pos.questionData.question &&
+        prev.questionData.answer === pos.questionData.answer
+          ? prev
+          : pos
+      );
+    }
+  }, [game, questions]);
+
   const updateGame = async (patch: Record<string, unknown>) => {
     if (!game?.id) return undefined;
     try {
       setActionError(null);
-      const rec = await pb.collection("games").update<GameRecord>(game.id, patch);
+      const rec = await pb.collection("games").update<GameRecord>(
+        game.id,
+        patch,
+        cohostHeaders ? { headers: cohostHeaders } : undefined
+      );
       setGame(rec);
       return rec;
     } catch (err: unknown) {
@@ -568,10 +595,26 @@ export function useHostGame(uniqueID: string | undefined) {
 
   const ensureCohostCode = async (): Promise<string | null> => {
     if (!game) return null;
-    if (game.cohostCode) return game.cohostCode;
-    const code = Math.random().toString(36).slice(2, 8).toUpperCase();
-    await updateGame({ cohostCode: code });
-    return code;
+    try {
+      const existing = await pb
+        .collection("game_cohosts")
+        .getFirstListItem<{ code: string }>(pb.filter("game = {:game}", { game: game.id }));
+      if (existing?.code) return existing.code;
+    } catch {
+      // No co-host record yet; create one below.
+    }
+    const bytes = new Uint8Array(9);
+    crypto.getRandomValues(bytes);
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const code = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
+    try {
+      await pb.collection("game_cohosts").create({ game: game.id, code });
+      return code;
+    } catch (err: unknown) {
+      console.error("Failed to create co-host code:", err);
+      setActionError("Could not generate a co-host link. Please try again.");
+      return null;
+    }
   };
 
   return {

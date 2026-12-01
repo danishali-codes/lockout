@@ -1,6 +1,6 @@
 import GameSetup from "./pages/GameSetup";
 import GameHistory from "./pages/GameHistory";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useSearchParams } from "react-router-dom";
 import { ThemeProvider } from "@/components/theme-provider";
 import GameJoinPage from "./pages/GameJoinPage";
 import GameHost from "./pages/GameHost";
@@ -27,6 +27,14 @@ function PrivateRoute({ children }: { children: React.ReactElement }) {
   return children;
 }
 
+function HostRoute({ children }: { children: React.ReactElement }) {
+  const [searchParams] = useSearchParams();
+  if (searchParams.get("cohost")) {
+    return children;
+  }
+  return <PrivateRoute>{children}</PrivateRoute>;
+}
+
 function App() {
   return (
     <ThemeProvider defaultTheme="dark" storageKey="ui-theme">
@@ -40,7 +48,7 @@ function App() {
           <Route path="/game/:uniqueID" element={<BuzzerPage />} />
           <Route path="/game/:uniqueID/board" element={<GameBoard />} />
           <Route path="/game/:uniqueID/watch" element={<GameBoard watch />} />
-          <Route path="/game/:uniqueID/host" element={<PrivateRoute><GameHost /></PrivateRoute>} />
+          <Route path="/game/:uniqueID/host" element={<HostRoute><GameHost /></HostRoute>} />
           <Route path="/game/:uniqueID/solo" element={<PrivateRoute><GameHost solo /></PrivateRoute>} />
         </Routes>
       </BrowserRouter>

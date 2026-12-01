@@ -9,29 +9,38 @@ export default function Login() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [resetMode, setResetMode] = useState(false);
   const [resetSent, setResetSent] = useState(false);
   const navigate = useNavigate();
 
   const handleReset = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError("");
+    setSubmitting(true);
     try {
       await pb.collection("users").requestPasswordReset(email);
       setResetSent(true);
-    } catch (err: any) {
-      setError(err.message || "Failed to send reset email");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to send reset email");
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError("");
+    setSubmitting(true);
     try {
       await pb.collection("users").authWithPassword(email, password);
       navigate("/");
-    } catch (err: any) {
-      setError(err.message || "Failed to login");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to login");
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -87,8 +96,14 @@ export default function Login() {
             </p>
           )}
 
-          <Button type="submit" variant="brand" className="w-full h-14 text-lg">
-            {resetMode ? "Send reset link" : "Login"}
+          <Button type="submit" variant="brand" disabled={submitting} className="w-full h-14 text-lg">
+            {submitting
+              ? resetMode
+                ? "Sending..."
+                : "Logging in..."
+              : resetMode
+              ? "Send reset link"
+              : "Login"}
           </Button>
           <button
             type="button"

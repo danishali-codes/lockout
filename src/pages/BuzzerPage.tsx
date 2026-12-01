@@ -4,7 +4,6 @@ import { motion, AnimatePresence } from "framer-motion";
 import pb from "@/pb";
 import { useGameSubscription } from "@/hooks/useGameSubscription";
 import { useBuzzes } from "@/hooks/useBuzzes";
-import { useAnswers } from "@/hooks/useAnswers";
 import { buzzPosition } from "@/lib/buzzes";
 import { createBuzzGuard } from "@/lib/buzzGuard";
 import { useInstallPrompt } from "@/hooks/useInstallPrompt";
@@ -22,6 +21,8 @@ import type { GameRecord, QuestionRecord, TeamRecord } from "@/lib/pbTypes";
 // rebrand) used the "jeopardy-" prefix, so we read that once and migrate it.
 const teamKey = (id?: string) => `lockout-buzzer-team-${id}`;
 const legacyTeamKey = (id?: string) => `jeopardy-buzzer-team-${id}`;
+const answerKey = (gameId: string, qId: string, round: number, teamId: string) =>
+  `lockout-answer-${gameId}-${qId}-${round}-${teamId}`;
 
 function loadSavedTeam(id?: string): string | null {
   try {
@@ -38,6 +39,15 @@ function loadSavedTeam(id?: string): string | null {
   }
 }
 
+function loadSavedAnswer(gameId?: string, qId?: string | null, round?: number, teamId?: string | null): string | null {
+  if (!gameId || !qId || round === undefined || !teamId) return null;
+  try {
+    return localStorage.getItem(answerKey(gameId, qId, round, teamId));
+  } catch {
+    return null;
+  }
+}
+
 export default function BuzzerPage() {
   const { canInstall, install } = useInstallPrompt();
   const buzzGuardRef = useRef(createBuzzGuard());
@@ -46,6 +56,8 @@ export default function BuzzerPage() {
 
   const [game, setGame] = useState<GameRecord | null>(null);
   const [notFound, setNotFound] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
   const [teams, setTeams] = useState<TeamRecord[]>([]);
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
   // The round this phone tapped in, until the server confirms or rejects it.
@@ -53,6 +65,7 @@ export default function BuzzerPage() {
   const [rejectedRound, setRejectedRound] = useState<number | null>(null);
   const [activeQuestion, setActiveQuestion] = useState<QuestionRecord | null>(null);
   const [answerDraft, setAnswerDraft] = useState("");
+  const [submittedAnswer, setSubmittedAnswer] = useState<string | null>(null);
   const [answerSubmitting, setAnswerSubmitting] = useState(false);
   const [answerError, setAnswerError] = useState<string | null>(null);
   const [regName, setRegName] = useState("");
@@ -60,13 +73,14 @@ export default function BuzzerPage() {
   const [regColor, setRegColor] = useState("#FF5A1F");
   const [regMembers, setRegMembers] = useState("");
   const [regPendingName, setRegPendingName] = useState<string | null>(null);
+  const [regError, setRegError] = useState<string | null>(null);
+  const [regSubmitting, setRegSubmitting] = useState(false);
 
   const { connected, reloadKey } = useLiveConnection();
   const round = game?.buzzRound ?? 0;
   const rawBuzzQueue = useBuzzes(game?.id, round, reloadKey);
   const passedTeams = game?.passedTeams || [];
   const buzzQueue = rawBuzzQueue.filter((b) => !passedTeams.includes(b.team));
-  const answers = useAnswers(game?.id, game?.currentActiveQuestion, round, reloadKey);
 
   useEffect(() => {
     // Attempt to restore team selection from local storage
@@ -80,6 +94,7 @@ export default function BuzzerPage() {
       }
       try {
         setNotFound(false);
+        setLoadError(null);
         const gameList = await pb.collection("games").getFullList<GameRecord>({
           filter: pb.filter("uniqueID = {:uniqueID}", { uniqueID }),
           expand: "teams",
@@ -103,11 +118,12 @@ export default function BuzzerPage() {
         setTeams(teamIds.map((id) => byId.get(id)).filter((t): t is TeamRecord => Boolean(t)));
       } catch (err) {
         console.error("Buzzer fetch error:", err);
+        setLoadError("Could not connect to the game. Check your connection and try again.");
       }
     };
 
     fetchGame();
-  }, [uniqueID]);
+  }, [uniqueID, retryKey]);
 
   // Live updates, plus a refetch after any reconnect.
   useGameSubscription(game?.id, reloadKey, setGame);
@@ -116,6 +132,7 @@ export default function BuzzerPage() {
     const qId = game?.currentActiveQuestion;
     setAnswerDraft("");
     setAnswerError(null);
+    setSubmittedAnswer(loadSavedAnswer(game?.id, qId, round, selectedTeamId));
     if (!qId) {
       setActiveQuestion(null);
       return;
@@ -132,7 +149,7 @@ export default function BuzzerPage() {
     return () => {
       cancelled = true;
     };
-  }, [game?.currentActiveQuestion]);
+  }, [game?.id, game?.currentActiveQuestion, round, selectedTeamId]);
 
   const selectTeam = (teamId: string) => {
     setSelectedTeamId(teamId);
@@ -142,7 +159,7 @@ export default function BuzzerPage() {
   const myPosition = selectedTeamId ? buzzPosition(buzzQueue, selectedTeamId) : 0;
   const pending = pendingRound === round && !myPosition;
   const rejected = rejectedRound === round;
-  const myAnswer = selectedTeamId ? answers.find((a) => a.team === selectedTeamId) : undefined;
+  const myAnswer = submittedAnswer ? { value: submittedAnswer } : undefined;
   const qType = activeQuestion?.questionType || "buzzer";
   const isAnswerMode = Boolean(game?.currentActiveQuestion && qType !== "buzzer");
 
@@ -159,6 +176,10 @@ export default function BuzzerPage() {
         team: selectedTeamId,
         value: trimmed,
       });
+      setSubmittedAnswer(trimmed);
+      try {
+        localStorage.setItem(answerKey(game.id, game.currentActiveQuestion, round, selectedTeamId), trimmed);
+      } catch { /* storage unavailable */ }
       setAnswerDraft("");
     } catch {
       setAnswerError("Could not submit answer.");
@@ -218,6 +239,28 @@ export default function BuzzerPage() {
       .catch(() => {});
   }, [game, teams, regPendingName, uniqueID]);
 
+  if (loadError) {
+    return (
+      <div className="min-h-screen bg-background bg-animated-gradient flex items-center justify-center p-8 text-foreground">
+        <div className="bg-card/60 backdrop-blur-md p-8 rounded-2xl border border-border/50 shadow-xl max-w-md text-center space-y-4">
+          <h1 className="text-2xl font-bold text-destructive">Connection Error</h1>
+          <p className="text-muted-foreground">{loadError}</p>
+          <div className="flex justify-center gap-3">
+            <button
+              onClick={() => setRetryKey((k) => k + 1)}
+              className="bg-primary text-primary-foreground px-6 py-3 rounded-xl font-bold hover:opacity-90 transition-opacity"
+            >
+              Retry
+            </button>
+            <Link to="/game" className="bg-secondary text-secondary-foreground px-6 py-3 rounded-xl font-bold hover:opacity-90 transition-opacity">
+              Join a different game
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (notFound) {
     return (
       <div className="min-h-screen bg-background bg-animated-gradient flex items-center justify-center p-8 text-foreground">
@@ -237,22 +280,30 @@ export default function BuzzerPage() {
   const handleRegisterTeam = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = regName.trim();
-    if (!trimmed || !game) return;
+    if (!trimmed || !game || regSubmitting) return;
+    setRegSubmitting(true);
+    setRegError(null);
     const members = regMembers
       .split(",")
       .map((m) => m.trim())
       .filter(Boolean);
-    await pb.collection("team_registrations").create({
-      game: game.id,
-      name: trimmed,
-      emoji: regEmoji.trim(),
-      color: regColor,
-      members,
-      status: "pending",
-    });
-    setRegPendingName(trimmed);
-    setRegName("");
-    setRegMembers("");
+    try {
+      await pb.collection("team_registrations").create({
+        game: game.id,
+        name: trimmed,
+        emoji: regEmoji.trim(),
+        color: regColor,
+        members,
+        status: "pending",
+      });
+      setRegPendingName(trimmed);
+      setRegName("");
+      setRegMembers("");
+    } catch {
+      setRegError("Could not submit team request. Please try again.");
+    } finally {
+      setRegSubmitting(false);
+    }
   };
 
   if (!selectedTeamId) {
@@ -315,8 +366,9 @@ export default function BuzzerPage() {
                   aria-label="New Team Members"
                   className="bg-background"
                 />
-                <Button type="submit" variant="brand" className="w-full" disabled={!regName.trim()}>
-                  Request to Join
+                {regError && <p className="text-sm text-destructive font-semibold">{regError}</p>}
+                <Button type="submit" variant="brand" className="w-full" disabled={!regName.trim() || regSubmitting}>
+                  {regSubmitting ? "Submitting..." : "Request to Join"}
                 </Button>
               </form>
             )}

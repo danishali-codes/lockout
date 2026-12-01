@@ -7,9 +7,10 @@ import pb from "@/pb";
 import { boardToCsv, boardToJson, parseBoardFile, type Board, type BoardError } from "@/lib/boardFile";
 import { downloadText, loadTemplateBoard, saveBoardAsTemplate, slug } from "@/lib/templateBoard";
 import { openTdbToBoard } from "@/lib/contentLibrary";
+import type { GameTemplateRecord } from "@/lib/pbTypes";
 
 export default function BoardImportExport() {
-  const [templates, setTemplates] = useState<any[]>([]);
+  const [templates, setTemplates] = useState<GameTemplateRecord[]>([]);
   const [exportId, setExportId] = useState("");
   const [exportError, setExportError] = useState<string | null>(null);
 
@@ -24,9 +25,12 @@ export default function BoardImportExport() {
 
   useEffect(() => {
     pb.collection("game_templates")
-      .getFullList({ sort: "-created" })
+      .getFullList<GameTemplateRecord>({ sort: "-created" })
       .then(setTemplates)
-      .catch((err) => console.error("Failed to fetch templates:", err));
+      .catch((err) => {
+        console.error("Failed to fetch templates:", err);
+        setExportError("Failed to load templates.");
+      });
   }, [saved]);
 
   const exportAs = async (format: "csv" | "json") => {
@@ -35,8 +39,8 @@ export default function BoardImportExport() {
       const b = await loadTemplateBoard(pb, exportId);
       if (format === "csv") downloadText(`${slug(b.title)}.csv`, boardToCsv(b), "text/csv");
       else downloadText(`${slug(b.title)}.json`, boardToJson(b), "application/json");
-    } catch (err: any) {
-      setExportError(err?.message || "Export failed");
+    } catch (err: unknown) {
+      setExportError(err instanceof Error ? err.message : "Export failed");
     }
   };
 
@@ -60,8 +64,8 @@ export default function BoardImportExport() {
       setSaved(t.title);
       setBoard(null);
       setFileName("");
-    } catch (err: any) {
-      setSaveError(err?.message || "Couldn't save the board");
+    } catch (err: unknown) {
+      setSaveError(err instanceof Error ? err.message : "Couldn't save the board");
     } finally {
       setSaving(false);
     }

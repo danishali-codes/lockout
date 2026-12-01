@@ -516,16 +516,22 @@ test("Content library: duplicate template and search/filter question library", a
 
   // Duplicate template
   await host.getByRole("combobox").click();
-  await host.getByRole("option", { name: /Test Board/ }).click();
+  await host.getByRole("option", { name: /^Test Board \((?:Yours|by )/ }).click();
   await host.getByRole("button", { name: "Duplicate Template" }).click();
   await expect(host.getByText("Test Board (Copy)", { exact: true })).toBeVisible();
 
-  // Search & filter in Questions tab
-  await host.getByRole("tab", { name: "Questions" }).click();
-  await expect(host.getByTestId("question-library")).toBeVisible();
-  await host.getByLabel("Search Question Library").fill("Linux kernel");
-  await expect(host.getByTestId("question-library")).toContainText("Linux kernel");
-  await expect(host.getByTestId("question-library")).not.toContainText("capital of Japan");
+  try {
+    // Search & filter in Questions tab
+    await host.getByRole("tab", { name: "Questions" }).click();
+    await expect(host.getByTestId("question-library")).toBeVisible();
+    await host.getByLabel("Search Question Library").fill("Linux kernel");
+    await expect(host.getByTestId("question-library")).toContainText("Linux kernel");
+    await expect(host.getByTestId("question-library")).not.toContainText("capital of Japan");
+  } finally {
+    const api = await userPb(HOST_EMAIL, HOST_PASSWORD);
+    const copies = await api.collection("game_templates").getFullList({ filter: 'title = "Test Board (Copy)"' });
+    for (const c of copies) await api.collection("game_templates").delete(c.id);
+  }
 });
 
 
@@ -658,4 +664,48 @@ test("Admin & ops: password reset, join QR on host and TV, PWA manifest and inst
   await expect(phone.page.getByTestId("pwa-install-button")).toBeVisible();
   await phone.page.getByTestId("pwa-install-button").click();
   await expect(phone.page.getByTestId("pwa-install-button")).toHaveCount(0);
+  await Promise.all([tv.ctx.close(), phone.ctx.close()]);
 });
+
+test("Co-host link: co-host opens board without host login, controls buzzers, and scores", async ({ page: host, browser }) => {
+  const { api, game } = await setup(host);
+
+  await host.getByRole("button", { name: "Co-Host Link" }).click();
+  const rec = await expect
+    .poll(async () => {
+      try {
+        return await api.collection("game_cohosts").getFirstListItem(`game = "${game.id}"`);
+      } catch {
+        return null;
+      }
+    })
+    .not.toBeNull()
+    .then(() => api.collection("game_cohosts").getFirstListItem(`game = "${game.id}"`));
+
+  const cohostCtx = await browser.newContext();
+  const cohost = await cohostCtx.newPage();
+  await cohost.goto(`/game/${game.uniqueID}/host?cohost=${rec.code}`);
+  await expect(cohost.getByTestId("cohost-badge")).toBeVisible();
+  await expect(cohost.getByRole("button", { name: "Co-Host Link" })).toHaveCount(0);
+
+  // Co-host selects a tile and scores Team 1; primary host stays in sync.
+  await cohost.getByRole("button", { name: "100", exact: true }).first().click();
+  await expect(host.getByText("Answer", { exact: true })).toBeVisible();
+  await cohost.getByRole("button", { name: "Correct: add points to Team 1" }).click();
+  await expect(cohost.getByTestId("host-score-Team 1")).toHaveText("100");
+  await expect(host.getByTestId("host-score-Team 1")).toHaveText("100");
+
+  await cohostCtx.close();
+});
+
+test("Game rules settings: disabling Wildcard and All In hides their controls on host dashboard", async ({ page: host }) => {
+  const { api, game } = await setup(host);
+  await api.collection("games").update(game.id, {
+    settings: { wildcardEnabled: false, allInEnabled: false },
+  });
+  await host.reload();
+  await expect(host.getByText("Host Dashboard")).toBeVisible();
+  await expect(host.getByRole("button", { name: "Mark Wildcards" })).toHaveCount(0);
+  await expect(host.getByRole("button", { name: "All In" })).toHaveCount(0);
+});
+

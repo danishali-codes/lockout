@@ -6,7 +6,8 @@ export function useAnswers(
   gameId: string | undefined,
   questionId: string | null | undefined,
   round: number,
-  reloadKey = 0
+  reloadKey = 0,
+  cohostCode?: string | null
 ): AnswerRecord[] {
   const [all, setAll] = useState<AnswerRecord[]>([]);
 
@@ -22,6 +23,7 @@ export function useAnswers(
     if (!gameId) return;
     let cancelled = false;
     let unsubscribe: (() => Promise<void>) | null = null;
+    const headers = cohostCode ? { "x-cohost-code": cohostCode } : undefined;
 
     (async () => {
       unsubscribe = await pb.collection("answers").subscribe<AnswerRecord>(
@@ -31,7 +33,7 @@ export function useAnswers(
           if (e.action === "delete") setAll((prev) => prev.filter((x) => x.id !== e.record.id));
           else add([e.record]);
         },
-        { filter: pb.filter("game = {:game}", { game: gameId }) }
+        { filter: pb.filter("game = {:game}", { game: gameId }), ...(headers ? { headers } : {}) }
       );
       if (cancelled) unsubscribe().catch(() => {});
     })().catch((err) => console.error("Failed to subscribe to answers:", err));
@@ -40,11 +42,12 @@ export function useAnswers(
       cancelled = true;
       unsubscribe?.().catch(() => {});
     };
-  }, [gameId, reloadKey]);
+  }, [gameId, reloadKey, cohostCode]);
 
   useEffect(() => {
     if (!gameId || !questionId) return;
     let cancelled = false;
+    const headers = cohostCode ? { "x-cohost-code": cohostCode } : undefined;
     pb.collection("answers")
       .getFullList<AnswerRecord>({
         filter: pb.filter("game = {:game} && question = {:question} && round = {:round}", {
@@ -53,6 +56,7 @@ export function useAnswers(
           round,
         }),
         sort: "created,id",
+        ...(headers ? { headers } : {}),
       })
       .then((list) => {
         if (!cancelled) add(list);
@@ -61,7 +65,7 @@ export function useAnswers(
     return () => {
       cancelled = true;
     };
-  }, [gameId, questionId, round, reloadKey]);
+  }, [gameId, questionId, round, reloadKey, cohostCode]);
 
   return useMemo(() => {
     if (!questionId) return [];

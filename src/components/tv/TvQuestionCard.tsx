@@ -137,6 +137,7 @@ export default function TvQuestionCard({
             initial={{ opacity: 0, scale: 0.5, y: 50 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             transition={{ type: "spring", bounce: 0.5 }}
+            data-testid="tv-answer"
             className="text-3xl md:text-6xl font-bold text-accent z-10 mt-8 px-8 py-4 bg-background/50 rounded-2xl border-2 border-accent/50 backdrop-blur-md shadow-2xl"
           >
             {activeQuestion.answer}

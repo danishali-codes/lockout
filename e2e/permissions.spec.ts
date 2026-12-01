@@ -85,3 +85,64 @@ test("guests can still read what the board and phones need", async () => {
   expect(g.id).toBe(game.id);
   expect((await guest.collection("teams").getOne(game.teams[0])).name).toMatch(/^Team /);
 });
+
+test("co-host codes stay secret from guests/other users and grant scoped game updates only", async () => {
+  const host = await userPb(HOST_EMAIL, HOST_PASSWORD);
+  const other = await makeUser("cohost-other@lockout.test");
+  const guest = guestPb();
+  const game1 = await createGameViaApi(host, TEAMS.slice(0, 2));
+  const game2 = await createGameViaApi(host, TEAMS.slice(0, 2));
+  const cohost1 = await host.collection("game_cohosts").create({ game: game1.id, code: "SECRETCOHOST1" });
+  await host.collection("game_cohosts").create({ game: game2.id, code: "SECRETCOHOST2" });
+
+  // Neither guests nor other users can discover co-host codes.
+  expect(await guest.collection("game_cohosts").getFullList()).toHaveLength(0);
+  expect(await other.collection("game_cohosts").getFullList()).toHaveLength(0);
+  await expectRejected(guest.collection("game_cohosts").getOne(cohost1.id));
+
+  // Bogus code and another game's code are rejected.
+  await expectRejected(
+    guest.collection("games").update(game1.id, { buzzerUnlocked: true }, { headers: { "x-cohost-code": "WRONG" } })
+  );
+  await expectRejected(
+    guest.collection("games").update(game1.id, { buzzerUnlocked: true }, { headers: { "x-cohost-code": "SECRETCOHOST2" } })
+  );
+
+  // Each game's own code lets a co-host update game state, but never change host or delete the game.
+  await guest.collection("games").update(game1.id, { buzzerUnlocked: true }, { headers: { "x-cohost-code": "SECRETCOHOST1" } });
+  await guest.collection("games").update(game2.id, { buzzerUnlocked: true }, { headers: { "x-cohost-code": "SECRETCOHOST2" } });
+  await expectRejected(
+    guest.collection("games").update(game1.id, { host: other.authStore.record!.id }, { headers: { "x-cohost-code": "SECRETCOHOST1" } })
+  );
+  await expectRejected(
+    guest.collection("games").delete(game1.id, { headers: { "x-cohost-code": "SECRETCOHOST1" } })
+  );
+
+  await host.collection("games").delete(game1.id);
+  await host.collection("games").delete(game2.id);
+});
+
+test("answers stay hidden from guests until reveal and require an active question", async () => {
+  const host = await userPb(HOST_EMAIL, HOST_PASSWORD);
+  const guest = guestPb();
+  const game = await createGameViaApi(host, TEAMS.slice(0, 2));
+  const tpl = await host.collection("game_templates").getOne(game.template);
+  const qId = tpl.questions[0];
+
+  // Cannot submit an answer before a question is open.
+  await expectRejected(
+    guest.collection("answers").create({ game: game.id, question: qId, round: 0, team: game.teams[0], value: "Too early" })
+  );
+
+  // Once the question is active, a team can submit, and other guests cannot read it until showAnswer = true.
+  await host.collection("games").update(game.id, { currentActiveQuestion: qId, buzzRound: 1, showAnswer: false });
+  await guest.collection("answers").create({ game: game.id, question: qId, round: 1, team: game.teams[0], value: "42" });
+
+  expect(await guest.collection("answers").getFullList({ filter: `game = "${game.id}"` })).toHaveLength(0);
+  expect(await host.collection("answers").getFullList({ filter: `game = "${game.id}"` })).toHaveLength(1);
+
+  await host.collection("games").update(game.id, { showAnswer: true });
+  expect(await guest.collection("answers").getFullList({ filter: `game = "${game.id}"` })).toHaveLength(1);
+
+  await host.collection("games").delete(game.id);
+});
