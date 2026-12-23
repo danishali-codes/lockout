@@ -60,8 +60,8 @@ const TEAM_RULES = {
 // host) so guests inspecting `games` cannot steal them. Uses the back-relation
 // `game_cohosts_via_game` so each game only checks its own co-host record.
 const COHOST_HEADER = '@request.headers.x_cohost_code != ""';
-const COHOST_FOR_GAME_ID = `(${COHOST_HEADER} && game_cohosts_via_game.code ?= @request.headers.x_cohost_code)`;
-const COHOST_FOR_GAME_REF = `(${COHOST_HEADER} && game.game_cohosts_via_game.code ?= @request.headers.x_cohost_code)`;
+const COHOST_FOR_GAME_ID = `(host != "" && ${COHOST_HEADER} && game_cohosts_via_game.code ?= @request.headers.x_cohost_code)`;
+const COHOST_FOR_GAME_REF = `(game.host != "" && ${COHOST_HEADER} && game.game_cohosts_via_game.code ?= @request.headers.x_cohost_code)`;
 
 const GAME_INITIAL_RULES = {
   listRule: "",
@@ -82,12 +82,13 @@ const GAME_RULES = {
   updateRule: `(${owns("host")} && ${keepsOwner("host")}) || (${COHOST_FOR_GAME_ID} && @request.body.host:isset = false && @request.body.cohostCode:isset = false)`,
 };
 
+const GAME_HOST_ONLY = `${LOGGED_IN} && game.host = @request.auth.id`;
 const COHOST_RULES = {
-  listRule: "game.host = @request.auth.id",
-  viewRule: "game.host = @request.auth.id",
-  createRule: "game.host = @request.auth.id",
-  updateRule: "game.host = @request.auth.id",
-  deleteRule: "game.host = @request.auth.id",
+  listRule: GAME_HOST_ONLY,
+  viewRule: GAME_HOST_ONLY,
+  createRule: GAME_HOST_ONLY,
+  updateRule: `${GAME_HOST_ONLY} && @request.body.game:isset = false`,
+  deleteRule: GAME_HOST_ONLY,
 };
 
 const HISTORY_RULES = {
@@ -114,8 +115,8 @@ const BUZZ_RULES = {
 // All In wagers: phones (guests) place one wager per team while the game is
 // in its wager phase. Only the host/co-host can see them until the reveal starts.
 const WAGER_RULES = {
-  listRule: `game.host = @request.auth.id || game.allInPhase = "reveal" || game.allInPhase = "done" || ${COHOST_FOR_GAME_REF}`,
-  viewRule: `game.host = @request.auth.id || game.allInPhase = "reveal" || game.allInPhase = "done" || ${COHOST_FOR_GAME_REF}`,
+  listRule: `(${GAME_HOST_ONLY}) || game.allInPhase = "reveal" || game.allInPhase = "done" || ${COHOST_FOR_GAME_REF}`,
+  viewRule: `(${GAME_HOST_ONLY}) || game.allInPhase = "reveal" || game.allInPhase = "done" || ${COHOST_FOR_GAME_REF}`,
   createRule: 'game.paused = false && game.gameOver = false && game.allInPhase = "wager" && game.teams.id ?= team && amount >= 0',
   updateRule: null,
   deleteRule: null,
@@ -124,8 +125,8 @@ const WAGER_RULES = {
 // Submitted answers (MC / typed / estimation): hidden from other players until
 // the host reveals the answer, and only accepted for the active question/round.
 const ANSWER_RULES = {
-  listRule: `game.host = @request.auth.id || game.showAnswer = true || ${COHOST_FOR_GAME_REF}`,
-  viewRule: `game.host = @request.auth.id || game.showAnswer = true || ${COHOST_FOR_GAME_REF}`,
+  listRule: `(${GAME_HOST_ONLY}) || game.showAnswer = true || ${COHOST_FOR_GAME_REF}`,
+  viewRule: `(${GAME_HOST_ONLY}) || game.showAnswer = true || ${COHOST_FOR_GAME_REF}`,
   createRule:
     "game.paused = false && game.gameOver = false && game.teams.id ?= team && question = game.currentActiveQuestion && round = game.buzzRound && game.showAnswer = false && value != ''",
   updateRule: null,
@@ -136,8 +137,8 @@ const TEAM_REG_RULES = {
   listRule: "",
   viewRule: "",
   createRule: "game.paused = false && game.gameOver = false && game.settings.allowSelfRegistration = true && name != '' && status = 'pending'",
-  updateRule: "game.host = @request.auth.id",
-  deleteRule: "game.host = @request.auth.id",
+  updateRule: `${GAME_HOST_ONLY} && @request.body.game:isset = false`,
+  deleteRule: GAME_HOST_ONLY,
 };
 
 const timestamps = [
