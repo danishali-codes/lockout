@@ -1,11 +1,9 @@
 import { defineConfig, devices } from "@playwright/test";
+import { requireLocalTestEndpoint } from "./src/lib/testEndpoint";
 
 // Run through `npm run e2e`, which starts a throwaway local PocketBase
 // (scripts/test-pb.mjs) and passes its URL in PB_URL / VITE_PB_URL.
-const PB_URL = process.env.PB_URL;
-if (!PB_URL) {
-  throw new Error("PB_URL is not set. Run the E2E tests with `npm run e2e`.");
-}
+const PB_URL = requireLocalTestEndpoint(process.env.PB_URL);
 
 const PORT = Number(process.env.E2E_PORT || 5179);
 

@@ -1,5 +1,6 @@
 import { expect, devices, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import PocketBase from "pocketbase";
+import { requireLocalTestEndpoint } from "../src/lib/testEndpoint";
 
 // Seeded by scripts/seed-test.mjs.
 export const HOST_EMAIL = process.env.SEED_USER_EMAIL || "host@lockout.test";
@@ -7,7 +8,7 @@ export const HOST_PASSWORD = process.env.SEED_USER_PASSWORD || "lockout-host-pas
 export const TEMPLATE_TITLE = "Test Board";
 export const TEAMS = ["Team 1", "Team 2", "Team 3", "Team 4"];
 
-export const PB_URL = process.env.PB_URL!;
+export const PB_URL = requireLocalTestEndpoint(process.env.PB_URL);
 
 /** A PocketBase client logged in as the test superuser. */
 export async function adminPb() {
