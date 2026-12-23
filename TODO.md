@@ -1,0 +1,35 @@
+# Lockout launch checklist
+
+Status: **not ready for a public launch**. Audit of main on 2026-12-23. Existing feature suite, CI, and disposable PocketBase migration harness are in place (see NOTES.md). No production changes, DNS changes, merges, or production smoke tests are authorized in this pass.
+
+## P0 — launch blockers
+
+- [ ] Establish a green baseline: npm ci, npm run build, npm run lint, npm test, npm run e2e (isolated PocketBase). Record CI run links and results; investigate failure before merging.
+- [ ] Isolate testing: reject non-loopback PocketBase in Playwright config and API helpers; make example environment safe by default. No test may use real data or credentials.
+- [ ] Fix public game privacy/fairness: games are enumerable; public question records expose answers and games.allIn exposes the final answer. Private templates cannot load on unauthenticated TV/phones. Design a scoped, redacted per-game read model; test private/public boards, pre-reveal secrecy and correct reveal, including spectators and cohosts.
+- [ ] Enforce server-side play eligibility: current buzz/answer rules do not check paused/game-over/locked team state; registration creation does not check allowSelfRegistration. Enforce the intended lifecycle (including cohosts, registration, deadlines and wager phases), with direct API rejection tests.
+- [ ] Decide whether anonymous team impersonation is acceptable for public launch. If not, introduce per-team join credentials, scoped/private submission reads, rate limiting and replay protection; test cross-team/game abuse. Even for trusted-party launch, disclose limits.
+- [ ] Verify legacy cohostCode cannot expose credentials after upgrades; test owner/cohost isolation and credential revocation. Review globally readable team member/registration information and apply least privilege.
+- [ ] Rehearse schema dry-run/apply/idempotency, backup and restore on a disposable test database; resolve schema drift (existing field types are not reconciled), confirm version compatibility and document rollback.
+
+## P1 — essential polish and reliability
+
+- [ ] Accept lowercase game codes entered by phones; prevent URL path/query injection; test joining by entered code.
+- [ ] Fix JSON board media URL loss on round-trip; test export/import. Audit richer question types, uploaded media, and CSV format limitations; do not promise lossless export until supported.
+- [ ] Review concurrent host/cohost score updates, history creation, duplicate submissions and retry semantics; test conflicting updates and recovery from reconnect.
+- [ ] Verify phone/TV/host workflow across mobile viewport, Chromium and at least one Safari/Firefox browser; smoke-test classic, special rounds, typed/MC/estimation, standalone/PWA, private boards, and reconnect.
+- [ ] Review PWA cache upgrade and offline behavior, accessibility (focus, contrast, keyboard, touch, screen-reader) and localization.
+- [ ] Review dependency vulnerabilities, registration abuse, password reset/email delivery, content rights for sample/media packs, and privacy/support information. Define monitoring and retention for games and submissions.
+
+## P2 — release gates (owner-authorized, not performed here)
+
+- [ ] Approve launch scope (trusted private parties vs public internet), security model and unresolved trade-offs.
+- [ ] Review and approve all PRs; require green CI and isolated staging acceptance.
+- [ ] Verify production backup, migration dry-run, maintenance window, rollback and monitoring plan, and environment variables separately.
+- [ ] Owner performs deployment and DNS decision only after explicit go-ahead; verify smoke test and rollback readiness.
+
+## Evidence and constraints
+
+- Existing CI runs build, lint, Vitest and Playwright via scripts/test-pb.mjs on a throwaway PocketBase.
+- NOTES.md documents known enumeration, private-template, final-answer and team-identity trade-offs; scripts/init-db.mjs confirms permissive guest rules.
+- Local checkout is unavailable in this execution environment (GitHub DNS resolution failed); use GitHub PR CI to validate changes. Never mark tests passing without evidence.
