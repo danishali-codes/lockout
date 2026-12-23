@@ -1,6 +1,6 @@
 # Lockout launch checklist
 
-Status: **not ready for a public launch**. Audit of main on 2026-12-23. Existing feature suite, CI, and disposable PocketBase migration harness are in place (see NOTES.md). No production changes, DNS changes, merges, or production smoke tests are authorized in this pass.
+Status: **not ready for a public launch**. Launch scope confirmed by the owner: public internet, with privacy and anti-cheat required. Audit of main on 2026-12-23. Existing feature suite, CI, and disposable PocketBase migration harness are in place (see NOTES.md). No production changes, DNS changes, merges, or production smoke tests are authorized in this pass.
 
 ## P0 — launch blockers
 
@@ -8,9 +8,18 @@ Status: **not ready for a public launch**. Audit of main on 2026-12-23. Existing
 - [ ] Isolate testing (implemented in #28; CI green, awaiting merge): reject non-loopback PocketBase in Playwright config and API helpers; make example environment safe by default. No test may use real data or credentials.
 - [ ] Fix public game privacy/fairness: games are enumerable; public question records expose answers and games.allIn exposes the final answer. Private templates cannot load on unauthenticated TV/phones. Design a scoped, redacted per-game read model; test private/public boards, pre-reveal secrecy and correct reveal, including spectators and cohosts.
 - [ ] Enforce server-side play eligibility: current buzz/answer rules do not check paused/game-over/locked team state; registration creation does not check allowSelfRegistration. Enforce the intended lifecycle (including cohosts, registration, deadlines and wager phases), with direct API rejection tests.
-- [ ] Decide whether anonymous team impersonation is acceptable for public launch. If not, introduce per-team join credentials, scoped/private submission reads, rate limiting and replay protection; test cross-team/game abuse. Even for trusted-party launch, disclose limits.
+- [ ] Replace anonymous team impersonation with per-team join credentials, scoped/private submission reads, rate limiting and replay protection; test cross-team/game abuse. The owner has chosen the public-internet launch, so this is mandatory.
 - [ ] Verify legacy cohostCode cannot expose credentials after upgrades; test owner/cohost isolation and credential revocation. Review globally readable team member/registration information and apply least privilege.
 - [ ] Rehearse schema dry-run/apply/idempotency, backup and restore on a disposable test database; resolve schema drift (existing field types are not reconciled), confirm version compatibility and document rollback.
+
+### Public-internet security implementation order (required)
+
+1. **Server boundary:** choose a trusted backend endpoint/hook architecture for join, reveal, and submissions. Keep superuser credentials off browsers; enforce rate limits and request sizes server-side.
+2. **Session capabilities:** generate cryptographically random per-game access credentials and per-team session credentials; scope by game, team and role, rotate/revoke on kick or game end, and prevent tokens from appearing in public lists, expanded relations, URLs/logs, or realtime events. A join code locates a room, never authorizes team impersonation.
+3. **Redacted board projection:** persist or generate an immutable game snapshot distinct from the author's question library. Public clients see only categories/values and the active permitted prompt, never unrevealed answers, future prompts, host-only scoring state or final answers. Private and public template selection must both work without opening the author library. Publicly published question packs remain inherently searchable; explain that limitation.
+4. **Server-authoritative actions:** validate team identity, active question, round, mode, pause, lock/elimination, server deadlines, wager limits, one submission per intended action and game completion. Use transactional writes or equivalent race-safe uniqueness and idempotency.
+5. **Safe data reads:** disable public enumeration of games, teams, registrations, and submissions; apply the same authorization to list, get, expansion and realtime subscriptions. Minimize personal information; make spectators read-only and revoke expired sessions.
+6. **Acceptance gate:** CI must cover anonymous/no-token, wrong-game token, wrong-team token, revoked token, stale round, concurrent submissions, and attempts to read hidden answers via list/get/expand/realtime. Exercise host/TV/phone/co-host/spectator end to end on a throwaway database, including private boards and reconnect. Do not deploy while these are unresolved.
 
 ## P1 — essential polish and reliability
 
@@ -23,7 +32,8 @@ Status: **not ready for a public launch**. Audit of main on 2026-12-23. Existing
 
 ## P2 — release gates (owner-authorized, not performed here)
 
-- [ ] Approve launch scope (trusted private parties vs public internet), security model and unresolved trade-offs.
+- [x] Approve launch scope: public internet with strengthened privacy and anti-cheat (owner decision, 2026-12-23).
+- [ ] Approve security model and verify all P0 public-internet requirements.
 - [ ] Review and approve all PRs; require green CI and isolated staging acceptance.
 - [ ] Verify production backup, migration dry-run, maintenance window, rollback and monitoring plan, and environment variables separately.
 - [ ] Owner performs deployment and DNS decision only after explicit go-ahead; verify smoke test and rollback readiness.
