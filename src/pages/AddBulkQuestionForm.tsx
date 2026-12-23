@@ -257,7 +257,7 @@ export default function AddBulkQuestionForm() {
             className="w-40 bg-background"
           />
         </div>
-        <div className="max-h-64 overflow-y-auto space-y-2 custom-scrollbar">
+        <div className="max-h-64 overflow-y-auto space-y-2 custom-scrollbar" tabIndex={0} role="region" aria-label="Question library">
           {filteredLibrary.slice(0, 50).map((q) => (
             <div key={q.id} className="bg-background/50 p-3 rounded-lg border border-border/30 flex items-center justify-between gap-4 text-sm">
               <div className="min-w-0">

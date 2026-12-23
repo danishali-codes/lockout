@@ -121,6 +121,7 @@ export default function BulkQuestionRow({
       <td className="p-2">
         <Input
           type="number"
+          aria-label="Value"
           value={row.value}
           onChange={(e) => onUpdate("value", +e.target.value)}
           className="bg-background text-foreground"
@@ -128,7 +129,7 @@ export default function BulkQuestionRow({
       </td>
       <td className="p-2">
         <Select value={row.category} onValueChange={(val) => onUpdate("category", val)}>
-          <SelectTrigger className="bg-background text-foreground">
+          <SelectTrigger aria-label="Category" className="bg-background text-foreground">
             <SelectValue placeholder="Category" />
           </SelectTrigger>
           <SelectContent>
@@ -145,7 +146,7 @@ export default function BulkQuestionRow({
       </td>
       <td className="p-2">
         <Select value={row.difficulty} onValueChange={(val) => onUpdate("difficulty", val)}>
-          <SelectTrigger className="bg-background text-foreground">
+          <SelectTrigger aria-label="Order" className="bg-background text-foreground">
             <SelectValue placeholder="Order" />
           </SelectTrigger>
           <SelectContent>
@@ -160,6 +161,7 @@ export default function BulkQuestionRow({
       <td className="p-2 text-center">
         <input
           type="checkbox"
+          aria-label="Public"
           checked={row.isPublic}
           onChange={(e) => onUpdate("isPublic", e.target.checked)}
           className="w-5 h-5 cursor-pointer accent-accent"

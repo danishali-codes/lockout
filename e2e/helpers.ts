@@ -81,6 +81,21 @@ export async function pinFor(code: string, team: string, hostClient?: PocketBase
   return (await teamPins(host, code))[id];
 }
 
+/**
+ * Phone emulation for the browser under test: Pixel 7 on Chromium, iPhone 14
+ * on WebKit. Firefox has no mobile mode, so it gets a phone-sized touch viewport.
+ */
+export function phoneContext(browser: Browser) {
+  const name = browser.browserType().name();
+  if (name === "webkit") {
+    const { defaultBrowserType: _ignored, ...iphone } = devices["iPhone 14"];
+    return iphone;
+  }
+  if (name === "firefox") return { viewport: { width: 412, height: 839 }, hasTouch: true };
+  const { defaultBrowserType: _ignored, ...pixel } = devices["Pixel 7"];
+  return pixel;
+}
+
 /** Opens a phone buzzer in its own browser context and joins a team with its PIN. */
 export async function openBuzzer(
   browser: Browser,
@@ -88,7 +103,7 @@ export async function openBuzzer(
   team: string,
   hostClient?: PocketBase
 ): Promise<{ ctx: BrowserContext; page: Page }> {
-  const ctx = await browser.newContext({ ...devices["Pixel 7"] });
+  const ctx = await browser.newContext(phoneContext(browser));
   const page = await ctx.newPage();
   const pin = await pinFor(code, team, hostClient);
   await page.goto(`/game/${code}`);

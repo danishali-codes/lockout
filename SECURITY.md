@@ -94,12 +94,35 @@ their own game), but the server:
 
 - PocketBase's built-in per-IP rate limiter is enabled by `init-db.mjs` with
   rules for `/api/lockout/join`, registrations, all Lockout routes, auth, record
-  creation, batch and the API overall (venue Wi-Fi shares one IP, so the general
+  creation, account sign-up (5 a minute), password-reset, verification, OTP and
+  email-change mails (3 a minute), batch and the API overall (venue Wi-Fi shares one IP, so the general
   limit is generous). Per-game and per-session limits are enforced in the hooks.
 - Lockout routes cap request bodies at 16 KB.
 - The web app sends `Content-Security-Policy`, `X-Frame-Options: DENY`,
   `X-Content-Type-Options`, `Referrer-Policy` and `Permissions-Policy`
   (`vercel.json`).
+
+## Data and privacy
+
+What Lockout stores, and for how long:
+
+| Data | Who can read it | Kept |
+| --- | --- | --- |
+| Host accounts (email, password hash) | The account owner and PocketBase superusers | Until the account is deleted |
+| Question packs and media | Owner; public packs to any signed-in user | Until deleted by the owner |
+| Games, team names and member names | The host, co-hosts and anyone with the room code | Until the host deletes the game |
+| Buzzes, answers and wagers | Anyone with the room code (redacted until revealed) | With the game (deleting a game cascades) |
+| Team sessions (hashed tokens) | Server only | Revoked at game end; deleted after 7 idle days |
+| Rate-limit counters | Server memory | A few minutes |
+
+- Players never create an account. Team member names are optional free text, so
+  tell players not to enter anything they wouldn't show on the TV.
+- No analytics or third-party scripts are loaded; the CSP blocks them.
+- How long finished games are kept is an owner decision. Until one is chosen,
+  hosts delete games from `/history`. A retention job can be added to
+  `pb_hooks/lockout.pb.js` beside the session clean-up once a period is chosen.
+- Password reset and email verification need SMTP set in PocketBase
+  (Settings → Mail settings). Without it, reset emails are not sent.
 
 ## Tests
 
@@ -109,6 +132,9 @@ through list/get/expand/realtime, PIN brute force and rate limits, oversized
 bodies, server-managed fields, other users' teams and private boards.
 `e2e/permissions.spec.ts`, `e2e/buzzer.spec.ts` and `e2e/upgrade.spec.ts` cover
 ownership, buzzing and the schema upgrade (including a backup/restore rollback).
+`e2e/accessibility.spec.ts` runs an axe WCAG 2.1 AA scan on every screen and a
+keyboard-only join and buzz. CI also runs the core flows on WebKit (iPhone) and
+Firefox, and fails on high or critical runtime dependency advisories.
 
 ## Known limitations
 

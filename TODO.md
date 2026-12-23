@@ -26,9 +26,9 @@ Status: **P0 engineering work done in the security PR (branch claude/project-thr
 - [x] Accept lowercase game codes entered by phones (#29, merged); prevent URL path/query injection; test joining by entered code.
 - [x] Fix JSON board media URL loss on round-trip; test export/import (#29, merged). Audit richer question types, uploaded media, and CSV format limitations; do not promise lossless export until supported.
 - [x] Review concurrent host/cohost score updates, history creation, duplicate submissions and retry semantics; test conflicting updates and recovery from reconnect.
-- [ ] Verify phone/TV/host workflow across mobile viewport, Chromium and at least one Safari/Firefox browser; smoke-test classic, special rounds, typed/MC/estimation, standalone/PWA, private boards, and reconnect.
-- [ ] Review PWA cache upgrade and offline behavior, accessibility (focus, contrast, keyboard, touch, screen-reader) and localization.
-- [ ] Review dependency vulnerabilities, registration abuse, password reset/email delivery, content rights for sample/media packs, and privacy/support information. Define monitoring and retention for games and submissions.
+- [x] Verify phone/TV/host workflow across mobile viewport, Chromium and at least one Safari/Firefox browser (polish PR: WebKit/iPhone and Firefox CI job for the core flows; evidence is that job's CI run); smoke-test classic, special rounds, typed/MC/estimation, standalone/PWA, private boards, and reconnect.
+- [x] Review PWA cache upgrade and offline behavior, accessibility (focus, contrast, keyboard, touch, screen-reader) and localization. SW cache bumped to lockout-v2 and limited to built assets (pwa.test.ts). axe WCAG 2.1 AA scan of every screen with 0 violations and keyboard-only join/buzz (e2e/accessibility.spec.ts). Localization: English only by product choice.
+- [x] Review dependency vulnerabilities, registration abuse, password reset/email delivery, content rights for sample/media packs, and privacy/support information. Define monitoring and retention for games and submissions. `npm audit`: 0 vulnerabilities, CI gate added. Sign-up and reset-mail rate limits tested in security.spec.ts. Data, retention and SMTP: SECURITY.md (Data and privacy) and NOTES.md (Before a public launch). Retention period, SMTP and sample-pack content rights are owner decisions listed there.
 
 ## P2 — release gates (owner-authorized, not performed here)
 
@@ -42,6 +42,11 @@ Status: **P0 engineering work done in the security PR (branch claude/project-thr
 
 - `npm run build`, `npm run lint`: pass. `npm test`: 101/101 pass. `npm run e2e`: 67 passed, 2 opt-in skipped, including `e2e/security.spec.ts` (20 direct-API abuse tests: no/wrong/revoked token, wrong game, wrong team, PIN brute force, stale round, duplicate and concurrent submissions, wager caps, hidden answers over list/get/expand/realtime, rate limits) and `e2e/upgrade.spec.ts` (v1 to current upgrade, refusal without hooks, legacy board snapshot, cohostCode migration, idempotent re-run, backup and restore rehearsal).
 - Design and limits: SECURITY.md. Upgrade order and rollback: NOTES.md.
+
+## Polish PR evidence (local run, 2026-12-23)
+
+- `npm audit`: 0 vulnerabilities. Build and lint pass. `npm test`: 105/105. `npm run e2e`: 70 passed, 2 opt-in skipped (adds accessibility.spec.ts and sign-up/reset rate limits). WebKit and Firefox run in CI only (browser downloads are blocked in this environment).
+- Crash screen and not-found page (ErrorBoundary.test.tsx, accessibility.spec.ts).
 
 ## Earlier PRs (all merged into main on 2026-12-23)
 

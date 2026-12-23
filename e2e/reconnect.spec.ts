@@ -1,6 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { devices } from "@playwright/test";
-import { HOST_EMAIL, HOST_PASSWORD, createGameViaApi, hostOpenFirstQuestion, loginAsHost, openBuzzer, pinFor, userPb } from "./helpers";
+import { HOST_EMAIL, HOST_PASSWORD, createGameViaApi, hostOpenFirstQuestion, loginAsHost, openBuzzer, phoneContext, pinFor, userPb } from "./helpers";
 
 test("a phone that drops offline mid-question catches up when it's back", async ({ page: host, browser }) => {
   const api = await userPb(HOST_EMAIL, HOST_PASSWORD);
@@ -73,7 +72,7 @@ test("a team QR link joins straight away, and a kicked or re-PINned phone is sig
   await expect(pins.getByTestId("team-pin-Team 1")).toHaveText(/^[A-Z2-9]{6}$/);
   const pin = (await pins.getByTestId("team-pin-Team 1").innerText()).trim();
 
-  const ctx = await browser.newContext({ ...devices["Pixel 7"] });
+  const ctx = await browser.newContext(phoneContext(browser));
   const phone = await ctx.newPage();
   await phone.goto(`/game/${game.uniqueID}#pin=${pin}`);
   await expect(phone.getByText("Team: Team 1")).toBeVisible();
@@ -91,7 +90,7 @@ test("a team QR link joins straight away, and a kicked or re-PINned phone is sig
 
   // Kicked: the phone drops back to the join screen.
   const phone2 = await openBuzzer(browser, game.uniqueID, "Team 2");
-  await host.getByRole("button", { name: "Remove Team 2" }).click();
+  await host.getByRole("button", { name: "Kick Team 2" }).click();
   await expect(phone2.page.getByLabel("Team PIN")).toBeVisible();
   await expect(phone2.page.getByRole("alert")).toContainText("removed");
   await Promise.all([ctx.close(), phone2.ctx.close()]);

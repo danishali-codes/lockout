@@ -72,7 +72,7 @@ export default function TvQuestionCard({
             initial={{ y: -50, opacity: 0, scale: 0.8 }}
             animate={{ y: 0, opacity: 1, scale: 1 }}
             exit={{ y: -50, opacity: 0 }}
-            className="absolute top-8 bg-destructive text-destructive-foreground px-6 md:px-10 py-3 md:py-4 rounded-full text-2xl md:text-4xl font-bold shadow-2xl z-20 flex items-center gap-4 border-4 border-background"
+            className="absolute top-8 bg-destructive-solid text-destructive-foreground px-6 md:px-10 py-3 md:py-4 rounded-full text-2xl md:text-4xl font-bold shadow-2xl z-20 flex items-center gap-4 border-4 border-background"
           >
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-20 -left-0 -top-0" />
             🎤 {teams.find((t) => t.id === buzzerQueue[0].team)?.name} buzzed in!

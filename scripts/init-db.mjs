@@ -647,6 +647,13 @@ const RATE_LIMITS = [
   { label: "POST /api/lockout/registrations", audience: "", duration: 60, maxRequests: 10 },
   { label: "/api/lockout/", audience: "", duration: 10, maxRequests: 400 },
   { label: "*:auth", audience: "", duration: 3, maxRequests: 5 },
+  // Account sign-up and email-sending endpoints: slow down bulk sign-ups and mail bombing.
+  // Collection tags are matched before paths, so these use PocketBase's action tags.
+  { label: "users:create", audience: "", duration: 60, maxRequests: 5 },
+  { label: "users:requestPasswordReset", audience: "", duration: 60, maxRequests: 3 },
+  { label: "users:requestVerification", audience: "", duration: 60, maxRequests: 3 },
+  { label: "users:requestEmailChange", audience: "", duration: 60, maxRequests: 3 },
+  { label: "users:requestOTP", audience: "", duration: 60, maxRequests: 3 },
   { label: "*:create", audience: "", duration: 5, maxRequests: 30 },
   { label: "/api/batch", audience: "", duration: 1, maxRequests: 3 },
   // A venue's phones often share one public IP, so the general limit is generous.
