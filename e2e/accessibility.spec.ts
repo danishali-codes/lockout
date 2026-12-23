@@ -5,8 +5,20 @@ import { createGameViaUI, hostOpenFirstQuestion, loginAsHost, openBuzzer, openTv
 // Automated WCAG 2.1 A/AA scan of every screen a player, spectator or host
 // sees. Serious and critical findings fail the test; the rest are printed.
 async function scan(page: Page, label: string) {
-  // Let entrance animations (opacity fades) finish so contrast is measured on the settled screen.
+  // Measure contrast on the settled screen: wait for every finite CSS/Web
+  // animation and transition (fades, tab colour changes) to finish. Slow CI
+  // runners, WebKit especially, can still be mid-transition after a fixed delay.
   await page.waitForTimeout(1000);
+  // Live screens (timers, pulsing buzzers) restart short animations forever, so
+  // only CSS transitions (state colour changes) are awaited, with a cap.
+  await page
+    .waitForFunction(
+      () => document.getAnimations().filter((a) => a instanceof CSSTransition && a.playState === "running").length === 0,
+      undefined,
+      { timeout: 10_000, polling: 100 }
+    )
+    .catch(() => {});
+  await page.waitForTimeout(300);
   const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
   const blocking = result.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
   for (const v of result.violations) {
