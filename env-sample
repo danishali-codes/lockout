@@ -1,7 +1,7 @@
 # Frontend (baked into the public JS bundle — never put secrets in VITE_ vars)
-VITE_PB_URL="https://pb.danishali.dev"
+VITE_PB_URL="http://127.0.0.1:8090"
 
 # Only used by scripts/init-db.mjs when run from your machine. Do NOT add these to Vercel.
-# PB_URL="https://pb.danishali.dev"
+# PB_URL="http://127.0.0.1:8090"
 # PB_SUPERUSER_EMAIL=""
 # PB_SUPERUSER_PASSWORD=""
