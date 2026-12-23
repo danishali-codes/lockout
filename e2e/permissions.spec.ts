@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import PocketBase from "pocketbase";
-import { HOST_EMAIL, HOST_PASSWORD, PB_URL, TEAMS, createGameViaApi, expectRejected, guestPb, makeUser, userPb } from "./helpers";
+import { HOST_EMAIL, HOST_PASSWORD, PB_URL, TEAMS, adminPb, createGameViaApi, expectRejected, guestPb, makeUser, userPb } from "./helpers";
 
 // A second, ordinary account trying to touch the seeded host's things.
 test.describe("a second user can't change the first user's content", () => {
@@ -187,6 +187,65 @@ test("phone team registration requires the host to enable it", async () => {
     await expectRejected(guest.collection("team_registrations").create(request));
     await host.collection("games").update(game.id, { settings: { allowSelfRegistration: true } });
     expect((await guest.collection("team_registrations").create(request)).id).toBeTruthy();
+  } finally {
+    await host.collection("games").delete(game.id);
+  }
+});
+
+test("legacy host-less games do not grant anonymous co-host privileges", async () => {
+  const admin = await adminPb();
+  const guest = guestPb();
+  const orphan = await admin.collection("games").create({ uniqueID: "ORPHAN-AUTH-" + Date.now() });
+  try {
+    await expectRejected(guest.collection("game_cohosts").create({ game: orphan.id, code: "UNAUTHORIZED" }));
+    const cohost = await admin.collection("game_cohosts").create({ game: orphan.id, code: "ORPHANSECRET" });
+    await expectRejected(guest.collection("game_cohosts").getOne(cohost.id));
+    await expectRejected(guest.collection("games").update(orphan.id, { buzzerUnlocked: true }, {
+      headers: { "x-cohost-code": "ORPHANSECRET" },
+    }));
+  } finally {
+    await admin.collection("games").delete(orphan.id);
+  }
+});
+
+test("a host cannot move a co-host record to someone else's game", async () => {
+  const host = await userPb(HOST_EMAIL, HOST_PASSWORD);
+  const other = await makeUser("cohost-destination@lockout.test");
+  const mine = await createGameViaApi(host, TEAMS.slice(0, 2));
+  const theirs = await other.collection("games").create({ uniqueID: "DEST-" + Date.now(), host: other.authStore.record!.id });
+  try {
+    const cohost = await host.collection("game_cohosts").create({ game: mine.id, code: "MYSECRET" });
+    await expectRejected(host.collection("game_cohosts").update(cohost.id, { game: theirs.id }));
+    await host.collection("game_cohosts").update(cohost.id, { code: "ROTATEDSECRET" });
+    expect((await host.collection("game_cohosts").getOne(cohost.id)).game).toBe(mine.id);
+    await expectRejected(guestPb().collection("games").update(theirs.id, { buzzerUnlocked: true }, {
+      headers: { "x-cohost-code": "ROTATEDSECRET" },
+    }));
+  } finally {
+    await host.collection("games").delete(mine.id);
+    await other.collection("games").delete(theirs.id);
+  }
+});
+
+test("registration requests are private to the correct host and co-host", async () => {
+  const host = await userPb(HOST_EMAIL, HOST_PASSWORD);
+  const guest = guestPb();
+  const other = await makeUser("reg-privacy-other@lockout.test");
+  const game = await createGameViaApi(host, TEAMS.slice(0, 2));
+  try {
+    await host.collection("games").update(game.id, { settings: { allowSelfRegistration: true } });
+    await host.collection("game_cohosts").create({ game: game.id, code: "REGSECRET" });
+    await guest.collection("team_registrations").create({ game: game.id, name: "Private Team", members: ["Private Member"], status: "pending" });
+    const filter = host.filter("game = {:game}", { game: game.id });
+    const own = await host.collection("team_registrations").getFullList({ filter });
+    expect(own).toHaveLength(1);
+    expect(own[0].members).toEqual(["Private Member"]);
+    for (const client of [guest, other]) {
+      expect(await client.collection("team_registrations").getFullList({ filter })).toHaveLength(0);
+      await expectRejected(client.collection("team_registrations").getOne(own[0].id));
+    }
+    expect(await guest.collection("team_registrations").getFullList({ filter, headers: { "x-cohost-code": "WRONG" } })).toHaveLength(0);
+    expect(await guest.collection("team_registrations").getFullList({ filter, headers: { "x-cohost-code": "REGSECRET" } })).toHaveLength(1);
   } finally {
     await host.collection("games").delete(game.id);
   }
