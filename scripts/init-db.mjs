@@ -134,8 +134,9 @@ const ANSWER_RULES = {
 };
 
 const TEAM_REG_RULES = {
-  listRule: "",
-  viewRule: "",
+  // Registration includes personal names; the phone only needs to submit.
+  listRule: `(${GAME_HOST_ONLY}) || ${COHOST_FOR_GAME_REF}`,
+  viewRule: `(${GAME_HOST_ONLY}) || ${COHOST_FOR_GAME_REF}`,
   createRule: "game.paused = false && game.gameOver = false && game.settings.allowSelfRegistration = true && name != '' && status = 'pending'",
   updateRule: `${GAME_HOST_ONLY} && @request.body.game:isset = false`,
   deleteRule: GAME_HOST_ONLY,

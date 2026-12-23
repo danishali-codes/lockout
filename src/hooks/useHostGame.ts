@@ -60,7 +60,7 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
   const allIn: AllInState = game?.allIn || {};
   const wagers = useWagers(game?.id, !!allInPhase, `${allInPhase}-${reloadKey}`, cohostCode);
   const answers = useAnswers(game?.id, selectedTile?.questionData.id, game?.buzzRound ?? 0, reloadKey, cohostCode);
-  const registrations = useTeamRegistrations(game?.id, reloadKey);
+  const registrations = useTeamRegistrations(game?.id, reloadKey, cohostCode);
   const pendingRegistrations = registrations.filter((r) => r.status === "pending");
   const scores: TeamScore[] = game?.teamScores || [];
   const wildcards: string[] = game?.wildcards || [];
