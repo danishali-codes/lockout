@@ -4,7 +4,7 @@ Status: **not ready for a public launch**. Audit of main on 2026-12-23. Existing
 
 ## P0 — launch blockers
 
-- [ ] Establish a green baseline: npm ci, npm run build, npm run lint, npm test, npm run e2e (isolated PocketBase). Record CI run links and results; investigate failure before merging.
+- [x] Establish a green baseline: npm ci, npm run build, npm run lint, npm test, npm run e2e (isolated PocketBase). Baseline main CI and the checklist PR's initial CI passed; investigate any later failure before merging.
 - [ ] Isolate testing: reject non-loopback PocketBase in Playwright config and API helpers; make example environment safe by default. No test may use real data or credentials.
 - [ ] Fix public game privacy/fairness: games are enumerable; public question records expose answers and games.allIn exposes the final answer. Private templates cannot load on unauthenticated TV/phones. Design a scoped, redacted per-game read model; test private/public boards, pre-reveal secrecy and correct reveal, including spectators and cohosts.
 - [ ] Enforce server-side play eligibility: current buzz/answer rules do not check paused/game-over/locked team state; registration creation does not check allowSelfRegistration. Enforce the intended lifecycle (including cohosts, registration, deadlines and wager phases), with direct API rejection tests.
@@ -28,8 +28,15 @@ Status: **not ready for a public launch**. Audit of main on 2026-12-23. Existing
 - [ ] Verify production backup, migration dry-run, maintenance window, rollback and monitoring plan, and environment variables separately.
 - [ ] Owner performs deployment and DNS decision only after explicit go-ahead; verify smoke test and rollback readiness.
 
+## Implementation PRs (unmerged)
+
+- #28 — isolate E2E endpoints and safe sample config; build, lint and unit tests passed, browser CI pending at the time of this update.
+- #29 — normalize join codes and preserve media URLs in JSON imports; build, lint and unit tests passed, browser CI pending.
+- #30 — server-side paused/finished-game restrictions and self-registration setting; full CI pending. Team identity, locks, deadlines and secrecy are still open.
+
 ## Evidence and constraints
 
+- Baseline main: https://github.com/danishali-codes/lockout/actions/runs/46614852711 (passed). Checklist PR initial run: https://github.com/danishali-codes/lockout/actions/runs/51298366128 (passed).
 - Existing CI runs build, lint, Vitest and Playwright via scripts/test-pb.mjs on a throwaway PocketBase.
 - NOTES.md documents known enumeration, private-template, final-answer and team-identity trade-offs; scripts/init-db.mjs confirms permissive guest rules.
 - Local checkout is unavailable in this execution environment (GitHub DNS resolution failed); use GitHub PR CI to validate changes. Never mark tests passing without evidence.
