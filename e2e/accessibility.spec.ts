@@ -5,20 +5,34 @@ import { createGameViaUI, hostOpenFirstQuestion, loginAsHost, openBuzzer, openTv
 // Automated WCAG 2.1 A/AA scan of every screen a player, spectator or host
 // sees. Serious and critical findings fail the test; the rest are printed.
 async function scan(page: Page, label: string) {
-  // Measure contrast on the settled screen: wait for every finite CSS/Web
-  // animation and transition (fades, tab colour changes) to finish. Slow CI
-  // runners, WebKit especially, can still be mid-transition after a fixed delay.
-  await page.waitForTimeout(1000);
-  // Live screens (timers, pulsing buzzers) restart short animations forever, so
-  // only CSS transitions (state colour changes) are awaited, with a cap.
+  // Measure contrast on the settled screen. Entrance fades are driven from
+  // JavaScript (framer-motion) and CSS transitions change tab colours, and slow
+  // CI runners (WebKit especially) can still be mid-fade after a fixed delay.
+  // Wait until opacity and colours stop changing, ignoring elements that loop
+  // forever on purpose (pulsing buzzers, timers).
+  await page.waitForTimeout(500);
+  await page.evaluate(() => delete (window as unknown as { __a11yLast?: string }).__a11yLast);
   await page
     .waitForFunction(
-      () => document.getAnimations().filter((a) => a instanceof CSSTransition && a.playState === "running").length === 0,
+      () => {
+        const w = window as unknown as { __a11yLast?: string };
+        const looping = (el: Element) =>
+          el.getAnimations().some((a) => a.effect?.getComputedTiming().iterations === Infinity);
+        const sample = Array.from(document.querySelectorAll("body *"))
+          .filter((el) => !looping(el))
+          .map((el) => {
+            const cs = getComputedStyle(el);
+            return `${cs.opacity}|${cs.color}|${cs.backgroundColor}`;
+          })
+          .join(";");
+        const settled = sample === w.__a11yLast;
+        w.__a11yLast = sample;
+        return settled;
+      },
       undefined,
-      { timeout: 10_000, polling: 100 }
+      { timeout: 10_000, polling: 250 }
     )
     .catch(() => {});
-  await page.waitForTimeout(300);
   const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
   const blocking = result.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
   for (const v of result.violations) {
