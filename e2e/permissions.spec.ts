@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import PocketBase from "pocketbase";
-import { HOST_EMAIL, HOST_PASSWORD, PB_URL, TEAMS, createGameViaApi, expectRejected, guestPb, makeUser, userPb } from "./helpers";
+import { HOST_EMAIL, HOST_PASSWORD, PB_URL, TEAMS, adminPb, createGameViaApi, expectRejected, guestPb, makeUser, userPb } from "./helpers";
 
 // A second, ordinary account trying to touch the seeded host's things.
 test.describe("a second user can't change the first user's content", () => {
@@ -189,5 +189,40 @@ test("phone team registration requires the host to enable it", async () => {
     expect((await guest.collection("team_registrations").create(request)).id).toBeTruthy();
   } finally {
     await host.collection("games").delete(game.id);
+  }
+});
+
+test("legacy host-less games do not grant anonymous co-host privileges", async () => {
+  const admin = await adminPb();
+  const guest = guestPb();
+  const orphan = await admin.collection("games").create({ uniqueID: "ORPHAN-AUTH-" + Date.now() });
+  try {
+    await expectRejected(guest.collection("game_cohosts").create({ game: orphan.id, code: "UNAUTHORIZED" }));
+    const cohost = await admin.collection("game_cohosts").create({ game: orphan.id, code: "ORPHANSECRET" });
+    await expectRejected(guest.collection("game_cohosts").getOne(cohost.id));
+    await expectRejected(guest.collection("games").update(orphan.id, { buzzerUnlocked: true }, {
+      headers: { "x-cohost-code": "ORPHANSECRET" },
+    }));
+  } finally {
+    await admin.collection("games").delete(orphan.id);
+  }
+});
+
+test("a host cannot move a co-host record to someone else's game", async () => {
+  const host = await userPb(HOST_EMAIL, HOST_PASSWORD);
+  const other = await makeUser("cohost-destination@lockout.test");
+  const mine = await createGameViaApi(host, TEAMS.slice(0, 2));
+  const theirs = await other.collection("games").create({ uniqueID: "DEST-" + Date.now(), host: other.authStore.record!.id });
+  try {
+    const cohost = await host.collection("game_cohosts").create({ game: mine.id, code: "MYSECRET" });
+    await expectRejected(host.collection("game_cohosts").update(cohost.id, { game: theirs.id }));
+    await host.collection("game_cohosts").update(cohost.id, { code: "ROTATEDSECRET" });
+    expect((await host.collection("game_cohosts").getOne(cohost.id)).game).toBe(mine.id);
+    await expectRejected(guestPb().collection("games").update(theirs.id, { buzzerUnlocked: true }, {
+      headers: { "x-cohost-code": "ROTATEDSECRET" },
+    }));
+  } finally {
+    await host.collection("games").delete(mine.id);
+    await other.collection("games").delete(theirs.id);
   }
 });
