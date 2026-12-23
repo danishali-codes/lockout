@@ -106,7 +106,7 @@ const BUZZ_RULES = {
   listRule: "",
   viewRule: "",
   createRule:
-    "game.buzzerUnlocked = true && round = game.buzzRound && game.teams.id ?= team",
+    "game.paused = false && game.gameOver = false && game.buzzerUnlocked = true && round = game.buzzRound && game.teams.id ?= team",
   updateRule: null,
   deleteRule: null,
 };
@@ -116,7 +116,7 @@ const BUZZ_RULES = {
 const WAGER_RULES = {
   listRule: `game.host = @request.auth.id || game.allInPhase = "reveal" || game.allInPhase = "done" || ${COHOST_FOR_GAME_REF}`,
   viewRule: `game.host = @request.auth.id || game.allInPhase = "reveal" || game.allInPhase = "done" || ${COHOST_FOR_GAME_REF}`,
-  createRule: 'game.allInPhase = "wager" && game.teams.id ?= team && amount >= 0',
+  createRule: 'game.paused = false && game.gameOver = false && game.allInPhase = "wager" && game.teams.id ?= team && amount >= 0',
   updateRule: null,
   deleteRule: null,
 };
@@ -127,7 +127,7 @@ const ANSWER_RULES = {
   listRule: `game.host = @request.auth.id || game.showAnswer = true || ${COHOST_FOR_GAME_REF}`,
   viewRule: `game.host = @request.auth.id || game.showAnswer = true || ${COHOST_FOR_GAME_REF}`,
   createRule:
-    "game.teams.id ?= team && question = game.currentActiveQuestion && round = game.buzzRound && game.showAnswer = false && value != ''",
+    "game.paused = false && game.gameOver = false && game.teams.id ?= team && question = game.currentActiveQuestion && round = game.buzzRound && game.showAnswer = false && value != ''",
   updateRule: null,
   deleteRule: null,
 };
@@ -135,7 +135,7 @@ const ANSWER_RULES = {
 const TEAM_REG_RULES = {
   listRule: "",
   viewRule: "",
-  createRule: "name != '' && status = 'pending'",
+  createRule: "game.paused = false && game.gameOver = false && game.settings.allowSelfRegistration = true && name != '' && status = 'pending'",
   updateRule: "game.host = @request.auth.id",
   deleteRule: "game.host = @request.auth.id",
 };
