@@ -629,6 +629,30 @@ test.describe("hosts and co-hosts", () => {
     }
   });
 
+  test("a duplicate All In reveal from host and co-host is applied only once", async () => {
+    const game = await createGameViaApi(host, TEAMS.slice(0, 2));
+    try {
+      await host.collection("game_cohosts").create({ game: game.id, code: "REVEALCOHOST" });
+      const t1 = game.teams[0];
+      const g = await host.collection("games").getOne(game.id);
+      const step = { deltas: { [t1]: 100 }, patch: { allIn: { order: [t1], revealed: 1, applied: { [t1]: 100 } } }, expectRev: g.rev };
+      const [a, b] = await Promise.all([
+        lockoutApi(`/games/${game.uniqueID}/scores`, { method: "POST", body: step, auth: host }),
+        lockoutApi(`/games/${game.uniqueID}/scores`, { method: "POST", body: step, headers: { "x-cohost-code": "REVEALCOHOST" } }),
+      ]);
+      expect([a.status, b.status].sort()).toEqual([200, 409]);
+      const conflict = a.status === 409 ? a : b;
+      expect(conflict.body.data?.code?.code).toBe("stale_revision");
+      const after = await host.collection("games").getOne(game.id);
+      expect(after.teamScores.find((s: { id: string }) => s.id === t1).score).toBe(100);
+      // Plain manual adjustments (no expected revision) stay additive.
+      expect((await lockoutApi(`/games/${game.uniqueID}/scores`, { method: "POST", body: { deltas: { [t1]: 50 } }, auth: host })).status).toBe(200);
+      expect((await lockoutApi(`/games/${game.uniqueID}/scores`, { method: "POST", body: { deltas: {}, expectRev: "x" }, auth: host })).status).toBe(400);
+    } finally {
+      await host.collection("games").delete(game.id);
+    }
+  });
+
   test("stale game edits are rejected instead of overwriting another host's change", async () => {
     const game = await createGameViaApi(host, TEAMS.slice(0, 2));
     try {

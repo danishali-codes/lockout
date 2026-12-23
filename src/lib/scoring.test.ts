@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   allInMaxWager,
+  allInRevealDelta,
   applyDelta,
   clampWager,
   effectiveBoardValues,
@@ -85,5 +86,18 @@ describe("scoring", () => {
     expect(restoreSnapshot(s)).toEqual({ teamScores: s });
     const w = { question: "q", team: "a", wager: 5, resolved: false };
     expect(restoreSnapshot({ teamScores: s, wildcard: w, allIn: null })).toEqual({ teamScores: s, wildcard: w, allIn: null });
+  });
+});
+
+describe("allInRevealDelta", () => {
+  const cap = { allInCapMode: "score_or_top" as const };
+  it("scores a round-2 wager accepted above the base top value in full", () => {
+    // Base top tile 500, round 2 doubles it: a team on 0 may wager 1000.
+    expect(allInRevealDelta(1000, true, 0, cap, 500, 2)).toBe(1000);
+    expect(allInRevealDelta(1000, false, 0, cap, 500, 2)).toBe(-1000);
+  });
+  it("still clamps wagers above the cap", () => {
+    expect(allInRevealDelta(5000, true, 0, cap, 500, 2)).toBe(1000);
+    expect(allInRevealDelta(5000, true, 300, {}, 500, 2)).toBe(300);
   });
 });

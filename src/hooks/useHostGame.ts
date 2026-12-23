@@ -23,9 +23,8 @@ import {
 } from "@/lib/lockoutApi";
 import { setRoom } from "@/lib/room";
 import {
-  allInMaxWager,
+  allInRevealDelta,
   applyDelta,
-  clampWager,
   normalizeSettings,
   revealOrder,
   scoreOf,
@@ -229,10 +228,21 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
     setScorePending(true);
     try {
       setActionError(null);
-      const rec = await changeScoresOnServer(pb, uniqueID, { deltas, patch: extra });
+      // Scoring that advances game state (All In reveals, Wildcard results,
+      // auto-scoring an answer) must apply once: the server refuses it if
+      // another host changed the game since we last saw it.
+      const stateful = ["allIn", "wildcard", "showAnswer"].some((k) => k in extra);
+      const expectRev = stateful ? gameRef.current?.rev ?? 0 : undefined;
+      const rec = await changeScoresOnServer(pb, uniqueID, { deltas, patch: extra, expectRev });
       setGame(rec);
       return rec;
     } catch (err) {
+      if (errorStatus(err) === 409) {
+        setActionError("Another host changed the game first. Check the board and try again if needed.");
+        const id = gameRef.current?.id;
+        if (id) void pb.collection("games").getOne<GameRecord>(id).then(setGame, () => {});
+        return undefined;
+      }
       console.error("Score update error:", err);
       setActionError(errorMessage(err, "Failed to save the score. Please try again."));
       return undefined;
@@ -355,9 +365,14 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
     const revealed = allIn.revealed || 0;
     const team = order[revealed];
     if (!team) return;
-    const topValue = Math.max(0, ...questions.flat().map((q) => q.value || 0));
-    const wager = clampWager(wagers[team] ?? 0, allInMaxWager(scoreOf(scores, team), settings, topValue));
-    const delta = allIn.results?.[team] ? wager : -wager;
+    const delta = allInRevealDelta(
+      wagers[team] ?? 0,
+      Boolean(allIn.results?.[team]),
+      scoreOf(scores, team),
+      settings,
+      Math.max(0, ...questions.flat().map((q) => q.value || 0)),
+      roundMultiplier(settings, game?.round)
+    );
     await changeScores(applyDelta(scores, team, delta), {
       allIn: {
         ...allIn,

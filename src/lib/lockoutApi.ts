@@ -122,7 +122,7 @@ export function decideRegistration(pb: PocketBase, code: string, id: string, app
 export function changeScoresOnServer(
   pb: PocketBase,
   code: string,
-  change: { deltas?: Record<string, number>; patch?: Record<string, unknown>; undo?: boolean }
+  change: { deltas?: Record<string, number>; patch?: Record<string, unknown>; undo?: boolean; expectRev?: number }
 ) {
   return pb.send<GameRecord>(admin(code, "/scores"), {
     method: "POST",
