@@ -3,14 +3,15 @@ import { useNavigate } from "react-router-dom";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { motion } from "framer-motion";
+import { normalizeJoinCode } from "@/lib/gameCode";
 
 export default function GameJoinPage() {
   const [code, setCode] = useState("");
   const navigate = useNavigate();
 
+  const normalizedCode = normalizeJoinCode(code);
   const handleJoin = () => {
-    const trimmed = code.trim();
-    if (trimmed) navigate(`/game/${trimmed}`);
+    if (normalizedCode) navigate(`/game/${normalizedCode}`);
   };
 
   return (
@@ -23,6 +24,10 @@ export default function GameJoinPage() {
         <h1 className="text-4xl font-bold mb-8 text-accent drop-shadow-md">Join a Game</h1>
         <Input
           placeholder="Enter Game Code"
+          aria-label="Game code"
+          autoCapitalize="characters"
+          autoCorrect="off"
+          spellCheck={false}
           value={code}
           onChange={(e) => setCode(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && handleJoin()}
@@ -30,6 +35,7 @@ export default function GameJoinPage() {
         />
         <Button
           onClick={handleJoin}
+          disabled={!normalizedCode}
           variant="brand"
           className="w-full h-14 text-xl"
         >

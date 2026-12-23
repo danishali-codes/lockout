@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GAME_CODE_CHARS, makeGameCode } from "./gameCode";
+import { GAME_CODE_CHARS, makeGameCode, normalizeJoinCode } from "./gameCode";
 
 describe("makeGameCode", () => {
   it("returns a code of the requested length", () => {
@@ -17,5 +17,15 @@ describe("makeGameCode", () => {
   it("maps random bytes onto the alphabet", () => {
     const code = makeGameCode(3, () => new Uint8Array([0, 1, GAME_CODE_CHARS.length]));
     expect(code).toBe("ABA");
+  });
+});
+
+describe("normalizeJoinCode", () => {
+  it("accepts typed or pasted lowercase codes", () => {
+    expect(normalizeJoinCode("  ab23cd ")).toBe("AB23CD");
+    expect(normalizeJoinCode("OLD123")).toBe("OLD123");
+  });
+  it.each(["", "   ", "ABC/host", "ABC?cohost=secret", "ABC#x", "AB CD", "%2F"])("rejects invalid code %s", (code) => {
+    expect(normalizeJoinCode(code)).toBeNull();
   });
 });

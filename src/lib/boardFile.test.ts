@@ -92,5 +92,9 @@ describe("round trips and samples", () => {
     const exported = boardToCsv(parsed.board!);
     expect(exported).toContain("mediaUrl");
     expect(exported).toContain("https://example.com/song.mp3");
+    expect(parseBoardCsv(exported, parsed.board!.title).board).toEqual(parsed.board);
+    const json = parseBoardJson(boardToJson(parsed.board!));
+    expect(json.errors).toEqual([]);
+    expect(json.board).toEqual(parsed.board);
   });
 });
