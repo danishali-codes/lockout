@@ -14,29 +14,34 @@ import TimerDisplay from "@/components/TimerDisplay";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { brandingStyleVars } from "@/lib/branding";
-import type { GameRecord, QuestionRecord, TeamRecord } from "@/lib/pbTypes";
+import type { GameRecord, TeamRecord } from "@/lib/pbTypes";
+import { activeFromReveal } from "@/lib/loadGameState";
+import { loadTeamSession, readPinFromHash, saveTeamSession, setRoom, type TeamSession } from "@/lib/room";
+import {
+  checkSession,
+  errorCode,
+  errorMessage,
+  errorStatus,
+  joinWithPin,
+  leaveSession,
+  registrationStatus,
+  requestRegistration,
+  sendAnswer,
+  sendBuzz,
+} from "@/lib/lockoutApi";
 
 
-// Storage key for the team a phone picked. Older builds (before the Lockout
-// rebrand) used the "jeopardy-" prefix, so we read that once and migrate it.
-const teamKey = (id?: string) => `lockout-buzzer-team-${id}`;
-const legacyTeamKey = (id?: string) => `jeopardy-buzzer-team-${id}`;
 const answerKey = (gameId: string, qId: string, round: number, teamId: string) =>
   `lockout-answer-${gameId}-${qId}-${round}-${teamId}`;
+const registrationKey = (code: string) => `lockout-registration-${code.toUpperCase()}`;
 
-function loadSavedTeam(id?: string): string | null {
+// Builds before team sessions stored the picked team under these keys; they
+// no longer grant anything, so clear them.
+function clearLegacyTeamKeys(code?: string) {
   try {
-    const current = localStorage.getItem(teamKey(id));
-    if (current) return current;
-    const legacy = localStorage.getItem(legacyTeamKey(id));
-    if (legacy) {
-      localStorage.setItem(teamKey(id), legacy);
-      localStorage.removeItem(legacyTeamKey(id));
-    }
-    return legacy;
-  } catch {
-    return null;
-  }
+    localStorage.removeItem(`lockout-buzzer-team-${code}`);
+    localStorage.removeItem(`jeopardy-buzzer-team-${code}`);
+  } catch { /* storage unavailable */ }
 }
 
 function loadSavedAnswer(gameId?: string, qId?: string | null, round?: number, teamId?: string | null): string | null {
@@ -48,22 +53,45 @@ function loadSavedAnswer(gameId?: string, qId?: string | null, round?: number, t
   }
 }
 
+function loadRegistration(code?: string): { id: string; secret: string; name: string } | null {
+  if (!code) return null;
+  try {
+    const raw = localStorage.getItem(registrationKey(code));
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveRegistration(code: string, reg: { id: string; secret: string; name: string } | null) {
+  try {
+    if (reg) localStorage.setItem(registrationKey(code), JSON.stringify(reg));
+    else localStorage.removeItem(registrationKey(code));
+  } catch { /* storage unavailable */ }
+}
+
 export default function BuzzerPage() {
   const { canInstall, install } = useInstallPrompt();
   const buzzGuardRef = useRef(createBuzzGuard());
   const [buzzThrottled, setBuzzThrottled] = useState(false);
-  const { uniqueID } = useParams();
+  const params = useParams();
+  const uniqueID = params.uniqueID?.toUpperCase();
+  setRoom(uniqueID);
 
   const [game, setGame] = useState<GameRecord | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retryKey, setRetryKey] = useState(0);
   const [teams, setTeams] = useState<TeamRecord[]>([]);
-  const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
+  const [session, setSession] = useState<TeamSession | null>(() => loadTeamSession(uniqueID));
+  const selectedTeamId = session?.teamId ?? null;
+  const [pin, setPin] = useState("");
+  const [joining, setJoining] = useState(false);
+  const [joinError, setJoinError] = useState<string | null>(null);
   // The round this phone tapped in, until the server confirms or rejects it.
   const [pendingRound, setPendingRound] = useState<number | null>(null);
   const [rejectedRound, setRejectedRound] = useState<number | null>(null);
-  const [activeQuestion, setActiveQuestion] = useState<QuestionRecord | null>(null);
+  const [rejectReason, setRejectReason] = useState<string | null>(null);
   const [answerDraft, setAnswerDraft] = useState("");
   const [submittedAnswer, setSubmittedAnswer] = useState<string | null>(null);
   const [answerSubmitting, setAnswerSubmitting] = useState(false);
@@ -72,7 +100,8 @@ export default function BuzzerPage() {
   const [regEmoji, setRegEmoji] = useState("🚀");
   const [regColor, setRegColor] = useState("#FF5A1F");
   const [regMembers, setRegMembers] = useState("");
-  const [regPendingName, setRegPendingName] = useState<string | null>(null);
+  const [registration, setRegistration] = useState(() => loadRegistration(uniqueID));
+  const regPendingName = registration?.name ?? null;
   const [regError, setRegError] = useState<string | null>(null);
   const [regSubmitting, setRegSubmitting] = useState(false);
 
@@ -81,12 +110,70 @@ export default function BuzzerPage() {
   const rawBuzzQueue = useBuzzes(game?.id, round, reloadKey);
   const passedTeams = game?.passedTeams || [];
   const buzzQueue = rawBuzzQueue.filter((b) => !passedTeams.includes(b.team));
+  const activeQuestion = activeFromReveal(pb, game, []);
+
+  const storeSession = (next: TeamSession | null) => {
+    if (uniqueID) saveTeamSession(uniqueID, next);
+    setSession(next);
+  };
+
+  // The server ended this phone's session (kicked, PIN changed, game over).
+  const handleSessionError = (err: unknown) => {
+    if (errorStatus(err) === 401) {
+      storeSession(null);
+      setJoinError(errorMessage(err, "Your team session ended. Join again with your team PIN."));
+      return true;
+    }
+    return false;
+  };
+
+  const joinWith = async (rawPin: string) => {
+    const cleaned = rawPin.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (!uniqueID || !cleaned || joining) return;
+    setJoining(true);
+    setJoinError(null);
+    try {
+      const res = await joinWithPin(pb, uniqueID, cleaned);
+      storeSession({ token: res.token, teamId: res.team.id, teamName: res.team.name });
+      setPin("");
+      if (navigator.vibrate) navigator.vibrate(50);
+    } catch (err) {
+      setJoinError(errorMessage(err, "Could not join. Check your connection and try again."));
+    } finally {
+      setJoining(false);
+    }
+  };
+
+  // A team QR code carries its PIN in the URL fragment: join with it once,
+  // then drop it from the address bar so it isn't shared by accident.
+  useEffect(() => {
+    clearLegacyTeamKeys(uniqueID);
+    const fromHash = readPinFromHash(window.location.hash);
+    if (fromHash) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      void joinWith(fromHash);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uniqueID]);
+
+  // Check a saved session is still valid (after a reload or reconnect).
+  useEffect(() => {
+    if (!session?.token) return;
+    let cancelled = false;
+    checkSession(pb, session.token)
+      .then((res) => {
+        if (!cancelled && res.team.name !== session.teamName) storeSession({ ...session, teamName: res.team.name });
+      })
+      .catch((err) => {
+        if (!cancelled) handleSessionError(err);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.token, reloadKey]);
 
   useEffect(() => {
-    // Attempt to restore team selection from local storage
-    const savedTeamId = loadSavedTeam(uniqueID);
-    if (savedTeamId) setSelectedTeamId(savedTeamId);
-
     const fetchGame = async () => {
       if (!uniqueID) {
         setNotFound(true);
@@ -105,17 +192,9 @@ export default function BuzzerPage() {
         }
         const g = gameList[0];
         setGame(g);
-
-        const teamIds = g.teams ?? [];
-        const fetchedTeams = g.expand?.teams
-          ? g.expand.teams
-          : teamIds.length > 0
-          ? await pb.collection("teams").getFullList<TeamRecord>({
-              filter: teamIds.map((id) => pb.filter("id = {:id}", { id })).join(" || "),
-            })
-          : [];
+        const fetchedTeams = g.expand?.teams ?? [];
         const byId = new Map(fetchedTeams.map((t) => [t.id, t]));
-        setTeams(teamIds.map((id) => byId.get(id)).filter((t): t is TeamRecord => Boolean(t)));
+        setTeams((g.teams ?? []).map((id) => byId.get(id)).filter((t): t is TeamRecord => Boolean(t)));
       } catch (err) {
         console.error("Buzzer fetch error:", err);
         setLoadError("Could not connect to the game. Check your connection and try again.");
@@ -128,33 +207,50 @@ export default function BuzzerPage() {
   // Live updates, plus a refetch after any reconnect.
   useGameSubscription(game?.id, reloadKey, setGame);
 
+  // Waiting for the host to approve a team request: poll until decided.
+  useEffect(() => {
+    if (!registration || !uniqueID || session) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const poll = async () => {
+      try {
+        const res = await registrationStatus(pb, registration.id, registration.secret);
+        if (cancelled) return;
+        if (res.status === "approved" && res.token && res.team) {
+          saveRegistration(uniqueID, null);
+          setRegistration(null);
+          storeSession({ token: res.token, teamId: res.team.id, teamName: res.team.name });
+          return;
+        }
+        if (res.status === "rejected" || res.claimed) {
+          saveRegistration(uniqueID, null);
+          setRegistration(null);
+          setRegError(res.status === "rejected" ? "The host declined your team request." : "Your team was approved on another phone. Ask the host for your team PIN.");
+          return;
+        }
+      } catch (err) {
+        if (errorStatus(err) === 404) {
+          saveRegistration(uniqueID, null);
+          setRegistration(null);
+          return;
+        }
+      }
+      if (!cancelled) timer = setTimeout(poll, 3000);
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [registration?.id, uniqueID, session?.token, reloadKey]);
+
   useEffect(() => {
     const qId = game?.currentActiveQuestion;
     setAnswerDraft("");
     setAnswerError(null);
     setSubmittedAnswer(loadSavedAnswer(game?.id, qId, round, selectedTeamId));
-    if (!qId) {
-      setActiveQuestion(null);
-      return;
-    }
-    let cancelled = false;
-    pb.collection("questions")
-      .getOne<QuestionRecord>(qId)
-      .then((rec) => {
-        if (!cancelled) setActiveQuestion(rec);
-      })
-      .catch(() => {
-        if (!cancelled) setActiveQuestion(null);
-      });
-    return () => {
-      cancelled = true;
-    };
   }, [game?.id, game?.currentActiveQuestion, round, selectedTeamId]);
-
-  const selectTeam = (teamId: string) => {
-    setSelectedTeamId(teamId);
-    try { localStorage.setItem(teamKey(uniqueID), teamId); } catch { /* storage unavailable */ }
-  };
 
   const myPosition = selectedTeamId ? buzzPosition(buzzQueue, selectedTeamId) : 0;
   const pending = pendingRound === round && !myPosition;
@@ -165,59 +261,57 @@ export default function BuzzerPage() {
 
   const handleSubmitAnswer = async (value: string) => {
     const trimmed = value.trim();
-    if (!game || !game.currentActiveQuestion || !selectedTeamId || !trimmed || answerSubmitting || myAnswer) return;
+    if (!game || !game.currentActiveQuestion || !session || !trimmed || answerSubmitting || myAnswer) return;
     setAnswerSubmitting(true);
     setAnswerError(null);
     try {
-      await pb.collection("answers").create({
-        game: game.id,
-        question: game.currentActiveQuestion,
-        round,
-        team: selectedTeamId,
-        value: trimmed,
-      });
-      setSubmittedAnswer(trimmed);
+      const res = await sendAnswer(pb, session.token, game.currentActiveQuestion, round, trimmed);
+      setSubmittedAnswer(res.value);
       try {
-        localStorage.setItem(answerKey(game.id, game.currentActiveQuestion, round, selectedTeamId), trimmed);
+        localStorage.setItem(answerKey(game.id, game.currentActiveQuestion, round, session.teamId), res.value);
       } catch { /* storage unavailable */ }
       setAnswerDraft("");
-    } catch {
-      setAnswerError("Could not submit answer.");
+    } catch (err) {
+      if (handleSessionError(err)) return;
+      if (errorCode(err) === "already_answered") {
+        setSubmittedAnswer("(sent from another phone)");
+        return;
+      }
+      setAnswerError(errorMessage(err, "Could not submit answer."));
     } finally {
       setAnswerSubmitting(false);
     }
   };
 
   const handleBuzz = async () => {
-    if (!game || !selectedTeamId || !game.buzzerUnlocked || pending || myPosition) return;
+    if (!game || !session || !game.buzzerUnlocked || pending || myPosition) return;
     if (!buzzGuardRef.current.attempt()) {
       setBuzzThrottled(true);
       setTimeout(() => setBuzzThrottled(false), buzzGuardRef.current.retryInMs() + 50);
       return;
     }
 
-    // Instant feedback; the server decides the order.
+    // Instant feedback; the server decides whether it counts and the order.
     setPendingRound(round);
     setRejectedRound(null);
+    setRejectReason(null);
     if (navigator.vibrate) navigator.vibrate(100);
 
     try {
       // No client time is sent: PocketBase stamps `created` when it saves.
-      await pb.collection("buzzes").create({ game: game.id, team: selectedTeamId, round });
+      await sendBuzz(pb, session.token, round);
     } catch (err: unknown) {
-      // A 400 for a team that already buzzed this round is fine: the queue
-      // shows it. Anything else means the buzzers closed or the round moved on.
-      const e = err as { status?: number; response?: unknown };
-      console.warn("Buzz not accepted:", e?.status, e?.response);
+      if (handleSessionError(err)) return;
+      console.warn("Buzz not accepted:", errorStatus(err), errorCode(err));
       setPendingRound(null);
       setRejectedRound(round);
+      setRejectReason(errorMessage(err, ""));
     }
   };
 
   useEffect(() => {
     if (!game) return;
     const teamIds = game.teams ?? [];
-    if (teamIds.length === 0) return;
     const known = new Set(teams.map((t) => t.id));
     if (teamIds.every((id) => known.has(id)) && teams.length === teamIds.length) return;
     pb.collection("games")
@@ -225,19 +319,19 @@ export default function BuzzerPage() {
       .then((freshGame) => {
         const fetched = freshGame.expand?.teams ?? [];
         const byId = new Map(fetched.map((t) => [t.id, t]));
-        const ordered = teamIds.map((id) => byId.get(id)).filter((t): t is TeamRecord => Boolean(t));
-        setTeams(ordered);
-        if (regPendingName) {
-          const match = ordered.find((t) => t.name === regPendingName);
-          if (match) {
-            setRegPendingName(null);
-            setSelectedTeamId(match.id);
-            try { localStorage.setItem(teamKey(uniqueID), match.id); } catch { /* storage unavailable */ }
-          }
-        }
+        setTeams(teamIds.map((id) => byId.get(id)).filter((t): t is TeamRecord => Boolean(t)));
       })
       .catch(() => {});
-  }, [game, teams, regPendingName, uniqueID]);
+  }, [game, teams]);
+
+  // A team removed from the game loses its session on the server; mirror that.
+  useEffect(() => {
+    if (game && session && !(game.teams ?? []).includes(session.teamId)) {
+      storeSession(null);
+      setJoinError("Your team was removed from this game.");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [game?.teams, session?.teamId]);
 
   if (loadError) {
     return (
@@ -275,12 +369,12 @@ export default function BuzzerPage() {
     );
   }
 
-  if (!game) return <div className="min-h-screen bg-background flex items-center justify-center text-foreground text-xl">Loading...</div>;
+  if (!game) return <div className="min-h-screen bg-background flex items-center justify-center text-foreground text-xl" role="status">Loading...</div>;
 
   const handleRegisterTeam = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = regName.trim();
-    if (!trimmed || !game || regSubmitting) return;
+    if (!trimmed || !game || !uniqueID || regSubmitting) return;
     setRegSubmitting(true);
     setRegError(null);
     const members = regMembers
@@ -288,46 +382,70 @@ export default function BuzzerPage() {
       .map((m) => m.trim())
       .filter(Boolean);
     try {
-      await pb.collection("team_registrations").create({
-        game: game.id,
-        name: trimmed,
-        emoji: regEmoji.trim(),
-        color: regColor,
-        members,
-        status: "pending",
-      });
-      setRegPendingName(trimmed);
+      const res = await requestRegistration(pb, uniqueID, { name: trimmed, emoji: regEmoji.trim(), color: regColor, members });
+      const reg = { id: res.id, secret: res.secret, name: trimmed };
+      saveRegistration(uniqueID, reg);
+      setRegistration(reg);
       setRegName("");
       setRegMembers("");
-    } catch {
-      setRegError("Could not submit team request. Please try again.");
+    } catch (err) {
+      setRegError(errorMessage(err, "Could not submit team request. Please try again."));
     } finally {
       setRegSubmitting(false);
     }
   };
 
-  if (!selectedTeamId) {
+  if (!session) {
     return (
       <div style={brandingStyleVars(game.settings?.branding)} className="min-h-screen bg-background bg-animated-gradient flex flex-col items-center p-8 text-foreground">
-        <h1 className="text-3xl font-bold mb-8 text-accent drop-shadow-md">Join a Team</h1>
-        <div className="w-full max-w-md flex flex-col gap-4">
-          <AnimatePresence>
-          {teams.map((t, idx) => (
-            <motion.button
-              key={t.id}
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: idx * 0.1 }}
-              onClick={() => selectTeam(t.id)}
-              style={t.color ? { borderColor: t.color } : undefined}
-              className="bg-primary/90 hover:bg-primary text-xl font-bold py-6 px-4 rounded-xl border-2 border-primary-foreground/20 backdrop-blur-sm transition-all shadow-lg hover:scale-105 active:scale-95"
-            >
-              {t.emoji ? `${t.emoji} ` : ""}{t.name}
-            </motion.button>
-          ))}
-          </AnimatePresence>
-        </div>
-
+        <h1 className="text-3xl font-bold mb-2 text-accent drop-shadow-md">Join your team</h1>
+        <p className="text-muted-foreground mb-6 text-center max-w-md">
+          Scan your team's QR code, or enter the team PIN the host gives you.
+        </p>
+        <form
+          className="w-full max-w-md flex flex-col gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void joinWith(pin);
+          }}
+        >
+          <label htmlFor="team-pin" className="text-sm font-semibold text-muted-foreground">Team PIN</label>
+          <Input
+            id="team-pin"
+            value={pin}
+            onChange={(e) => setPin(e.target.value.toUpperCase())}
+            autoComplete="one-time-code"
+            autoCapitalize="characters"
+            spellCheck={false}
+            inputMode="text"
+            maxLength={8}
+            placeholder="e.g. K7P2QX"
+            className="bg-background text-center text-2xl font-mono tracking-[0.3em] h-14"
+            aria-describedby={joinError ? "join-error" : undefined}
+          />
+          <Button type="submit" variant="brand" size="lg" disabled={pin.trim().length < 4 || joining}>
+            {joining ? "Joining..." : "Join"}
+          </Button>
+          {joinError && (
+            <p id="join-error" role="alert" className="text-sm text-destructive font-semibold text-center">{joinError}</p>
+          )}
+        </form>
+        {teams.length > 0 && (
+          <div className="w-full max-w-md mt-8">
+            <p className="text-xs uppercase tracking-wider text-muted-foreground font-semibold mb-2">Teams in this game</p>
+            <ul className="flex flex-wrap gap-2">
+              {teams.map((t) => (
+                <li
+                  key={t.id}
+                  style={t.color ? { borderColor: t.color } : undefined}
+                  className="px-3 py-1 rounded-full border-2 border-border/60 bg-card/60 text-sm font-semibold"
+                >
+                  {t.emoji ? `${t.emoji} ` : ""}{t.name}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {game.settings?.allowSelfRegistration && (
           <div className="w-full max-w-md mt-8 bg-card/70 backdrop-blur-md p-6 rounded-2xl border border-border/50 shadow-xl space-y-4">
             <h2 className="text-lg font-bold text-accent">Register New Team</h2>
@@ -378,7 +496,7 @@ export default function BuzzerPage() {
     );
   }
 
-  const selectedTeamName = teams.find(t => t.id === selectedTeamId)?.name;
+  const selectedTeamName = teams.find((t) => t.id === selectedTeamId)?.name ?? session.teamName;
   const isTeamLocked = Boolean(selectedTeamId && game.lockedTeams?.includes(selectedTeamId));
   const isPaused = Boolean(game.paused);
 
@@ -427,11 +545,9 @@ export default function BuzzerPage() {
         <div className="text-lg md:text-xl font-bold">Team: <span className="text-accent drop-shadow-sm">{selectedTeamName}</span></div>
         <button
           onClick={() => {
-            setSelectedTeamId(null);
-            try {
-              localStorage.removeItem(teamKey(uniqueID));
-              localStorage.removeItem(legacyTeamKey(uniqueID));
-            } catch { /* storage unavailable */ }
+            const token = session.token;
+            storeSession(null);
+            leaveSession(pb, token).catch(() => {});
           }}
           className="text-sm bg-secondary/80 px-4 py-2 rounded-lg hover:bg-secondary font-semibold transition-colors"
         >
@@ -440,7 +556,14 @@ export default function BuzzerPage() {
       </div>
 
       {(game.allInPhase || game.gameOver) ? (
-        <PhoneAllIn key={`${game.id}-${selectedTeamId}`} game={game} teamId={selectedTeamId} teams={teams} />
+        <PhoneAllIn
+          key={`${game.id}-${session.teamId}`}
+          game={game}
+          teamId={session.teamId}
+          token={session.token}
+          teams={teams}
+          onSessionError={handleSessionError}
+        />
       ) : (
       <div className="flex-1 flex flex-col items-center justify-center">
         <div className="mb-6">
@@ -548,7 +671,7 @@ export default function BuzzerPage() {
                )}
                {buzzerState === "locked" && (
                    <motion.p key="locked" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="text-xl text-muted-foreground">
-                       {rejected ? "Locked. That buzz didn't count." : "Locked. Waiting for the host."}
+                       {rejected ? rejectReason || "Locked. That buzz didn't count." : "Locked. Waiting for the host."}
                    </motion.p>
                )}
                {buzzerState === "buzzed" && (

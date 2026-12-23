@@ -1,7 +1,8 @@
 import { test, expect } from "@playwright/test";
 import {
   HOST_EMAIL, HOST_PASSWORD, TEAMS,
-  createGameViaApi, expectRejected, guestPb, hostOpenFirstQuestion, loginAsHost, openBuzzer, openTv, userPb,
+  createGameViaApi, expectRejected, guestPb, hostOpenFirstQuestion, joinTeam, loginAsHost, openBuzzer, openTv, roomPb, teamAction,
+  teamPins, userPb,
 } from "./helpers";
 
 test("four teams buzzing within ~50 ms all land, in the same order everywhere", async ({ page: host, browser }) => {
@@ -61,32 +62,34 @@ test("four teams buzzing within ~50 ms all land, in the same order everywhere", 
 test("a buzz while locked is rejected", async () => {
   const api = await userPb(HOST_EMAIL, HOST_PASSWORD);
   const game = await createGameViaApi(api, TEAMS.slice(0, 2));
-  const guest = guestPb();
-  await expectRejected(guest.collection("buzzes").create({ game: game.id, team: game.teams[0], round: 0 }));
+  const token = await joinTeam(api, game.uniqueID, game.teams[0]);
+  expect((await teamAction(token, "buzz", { round: 0 })).status).toBe(409);
 
   // Once open, the same buzz goes through.
   await api.collection("games").update(game.id, { buzzerUnlocked: true });
-  const ok = await guest.collection("buzzes").create({ game: game.id, team: game.teams[0], round: 0 });
-  expect(ok.id).toBeTruthy();
-  // A second buzz from the same team in the same round is refused.
-  await expectRejected(guest.collection("buzzes").create({ game: game.id, team: game.teams[0], round: 0 }));
+  expect((await teamAction(token, "buzz", { round: 0 })).status).toBe(200);
+  // A second tap from the same team in the same round doesn't add a buzz.
+  expect((await teamAction(token, "buzz", { round: 0 })).body.duplicate).toBe(true);
+  expect(await api.collection("buzzes").getFullList({ filter: `game = "${game.id}"` })).toHaveLength(1);
 });
 
 test("a buzz from a stale round is rejected", async () => {
   const api = await userPb(HOST_EMAIL, HOST_PASSWORD);
   const game = await createGameViaApi(api, TEAMS.slice(0, 2));
   await api.collection("games").update(game.id, { buzzerUnlocked: true, "buzzRound+": 1 });
-  const guest = guestPb();
-  await expectRejected(guest.collection("buzzes").create({ game: game.id, team: game.teams[0], round: 0 }));
-  const ok = await guest.collection("buzzes").create({ game: game.id, team: game.teams[0], round: 1 });
-  expect(ok.round).toBe(1);
+  const token = await joinTeam(api, game.uniqueID, game.teams[0]);
+  expect((await teamAction(token, "buzz", { round: 0 })).status).toBe(409);
+  const ok = await teamAction(token, "buzz", { round: 1 });
+  expect(ok.body.round).toBe(1);
 });
 
-test("a buzz for a team that isn't in the game is rejected", async () => {
+test("a team that isn't in the game can't get a session or buzz", async () => {
   const api = await userPb(HOST_EMAIL, HOST_PASSWORD);
   const game = await createGameViaApi(api, TEAMS.slice(0, 2));
   await api.collection("games").update(game.id, { buzzerUnlocked: true });
   const outsider = (await api.collection("teams").getFullList()).find((t) => t.name === "Team 4")!;
+  const pins = await teamPins(api, game.uniqueID);
+  expect(pins[outsider.id]).toBeUndefined();
   await expectRejected(guestPb().collection("buzzes").create({ game: game.id, team: outsider.id, round: 0 }));
 });
 
@@ -94,14 +97,15 @@ test("a guest can't update the game record or change buzzes", async () => {
   const api = await userPb(HOST_EMAIL, HOST_PASSWORD);
   const game = await createGameViaApi(api, TEAMS.slice(0, 2));
   await api.collection("games").update(game.id, { buzzerUnlocked: true });
-  const guest = guestPb();
+  const guest = roomPb(game.uniqueID);
   await expectRejected(guest.collection("games").update(game.id, { buzzerQueue: [{ teamId: game.teams[0], time: 0 }] }));
   await expectRejected(guest.collection("games").update(game.id, { teamScores: [] }));
   await expectRejected(guest.collection("games").delete(game.id));
 
-  const buzz = await guest.collection("buzzes").create({ game: game.id, team: game.teams[0], round: 0 });
-  await expectRejected(guest.collection("buzzes").update(buzz.id, { round: 5 }));
-  await expectRejected(guest.collection("buzzes").delete(buzz.id));
+  const token = await joinTeam(api, game.uniqueID, game.teams[0]);
+  const res = await teamAction(token, "buzz", { round: 0 });
+  await expectRejected(guest.collection("buzzes").update(res.body.id, { round: 5 }));
+  await expectRejected(guest.collection("buzzes").delete(res.body.id));
 
   const after = await api.collection("games").getOne(game.id);
   expect(after.buzzerQueue ?? []).toEqual([]);

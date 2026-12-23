@@ -12,7 +12,8 @@ import TvScoreboard from "@/components/tv/TvScoreboard";
 import TvBoardGrid from "@/components/tv/TvBoardGrid";
 import TvQuestionCard from "@/components/tv/TvQuestionCard";
 import ReconnectingBadge from "@/components/ReconnectingBadge";
-import { loadGameState } from "@/lib/loadGameState";
+import { activeFromReveal, loadGameState } from "@/lib/loadGameState";
+import { setRoom } from "@/lib/room";
 import { loadLocalSoundPrefs, playSound } from "@/lib/sound";
 import { brandingStyleVars, normalizeBranding } from "@/lib/branding";
 import type { BoardQuestion, GameRecord, GameTeam } from "@/lib/pbTypes";
@@ -25,6 +26,8 @@ import QrJoinButton from "@/components/QrJoinButton";
 
 export default function GameBoard({ watch = false }: { watch?: boolean } = {}) {
   const { uniqueID } = useParams();
+  // TV and spectators read the room with its code only: no answers until revealed.
+  setRoom(uniqueID);
 
   const [categories, setCategories] = useState<string[]>([]);
   const [questions, setQuestions] = useState<BoardQuestion[][]>([]);
@@ -77,7 +80,8 @@ export default function GameBoard({ watch = false }: { watch?: boolean } = {}) {
   const wagers = useWagers(
     gameId ?? undefined,
     allInPhase === "reveal" || allInPhase === "done",
-    `${allInPhase}-${reloadKey}`
+    // Each reveal step unlocks one more team's wager, so refetch on every step.
+    `${allInPhase}-${live?.allIn?.revealed ?? 0}-${reloadKey}`
   );
   const wildcard =
     live?.wildcard && live.wildcard.question === live.currentActiveQuestion ? live.wildcard : null;
@@ -86,11 +90,10 @@ export default function GameBoard({ watch = false }: { watch?: boolean } = {}) {
   const buzzerQueue = rawBuzzerQueue.filter((b) => !passedTeams.includes(b.team));
   const [hostForceShowQuestion, setHostForceShowQuestion] = useState(false);
 
-  const activeQuestion = useMemo(() => {
-    const id = live?.currentActiveQuestion;
-    if (!id) return null;
-    return scaledQuestions.flat().find((q) => q.id === id) ?? null;
-  }, [scaledQuestions, live?.currentActiveQuestion]);
+  const activeQuestion = useMemo(
+    () => activeFromReveal(pb, live, scaledQuestions),
+    [scaledQuestions, live]
+  );
 
   const leader = [...teams].sort((a, b) => b.score - a.score)[0];
   const announcement = buildAnnouncement({
@@ -147,7 +150,7 @@ export default function GameBoard({ watch = false }: { watch?: boolean } = {}) {
     setTeams((prev) => {
       const prevIds = new Set(prev.map((t) => t.id));
       const nextIds = g.teams ?? [];
-      if (nextIds.some((id) => !prevIds.has(id))) {
+      if (nextIds.some((id) => !prevIds.has(id)) || nextIds.length !== prev.length) {
         loadGameState(pb, uniqueID)
           .then((res) => {
             if (!res.notFound) setTeams(res.teams);
@@ -157,33 +160,6 @@ export default function GameBoard({ watch = false }: { watch?: boolean } = {}) {
       return prev.map((t) => ({ ...t, score: scoreOf(g.teamScores, t.id) }));
     });
   });
-
-  useEffect(() => {
-    const qId = live?.currentActiveQuestion;
-    if (!qId) return;
-    let active = true;
-    const unsubPromise = pb
-      .collection("questions")
-      .subscribe(qId, (e) => {
-        if (!active || e.action !== "update") return;
-        setQuestions((prev) =>
-          prev.map((col) =>
-            col.map((q) =>
-              q.id === qId
-                ? { ...q, question: e.record.question ?? q.question, answer: e.record.answer ?? q.answer }
-                : q
-            )
-          )
-        );
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-      void unsubPromise.then((unsub) => {
-        if (typeof unsub === "function") unsub();
-      });
-    };
-  }, [live?.currentActiveQuestion]);
 
   useEffect(() => {
     if (buzzerQueue.length > lastBuzzerCountRef.current) {

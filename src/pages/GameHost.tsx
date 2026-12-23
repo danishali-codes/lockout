@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useParams } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import pb from "@/pb";
@@ -17,12 +17,22 @@ import { brandingStyleVars } from "@/lib/branding";
 import { saveLocalSoundPrefs } from "@/lib/sound";
 import { HOST_SHORTCUTS, resolveHostShortcut } from "@/lib/shortcuts";
 import HostModePanel from "@/components/host/HostModePanel";
+import HostTeamPins from "@/components/host/HostTeamPins";
+import { cohostLink, readCohostCode } from "@/lib/room";
 import { activeTeamIds, isTopTied, lowestScoringTeam, normalizeGameMode } from "@/lib/gameModes";
 
 export default function GameHost({ solo = false }: { solo?: boolean } = {}) {
-  const { uniqueID } = useParams();
-  const [searchParams] = useSearchParams();
-  const cohostCode = searchParams.get("cohost")?.trim() || null;
+  const params = useParams();
+  const uniqueID = params.uniqueID?.toUpperCase();
+  const location = useLocation();
+  // Co-host links carry the code in the URL fragment; keep it for this tab
+  // and take it out of the address bar so it isn't shared or logged.
+  const [cohostCode] = useState(() => readCohostCode(uniqueID, location));
+  useEffect(() => {
+    if (/[#&?]cohost=/.test(window.location.hash + window.location.search)) {
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  }, []);
   const [confirmEndOpen, setConfirmEndOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
@@ -86,6 +96,8 @@ export default function GameHost({ solo = false }: { solo?: boolean } = {}) {
     toggleLockTeam,
     kickTeam,
     ensureCohostCode,
+    teamPins,
+    rotatePin,
     startNextRound,
     eliminateLowestTeam,
     startTiebreaker,
@@ -199,7 +211,7 @@ export default function GameHost({ solo = false }: { solo?: boolean } = {}) {
                 try {
                   const code = await ensureCohostCode();
                   if (!code) return;
-                  const url = `${window.location.origin}/game/${uniqueID}/host?cohost=${code}`;
+                  const url = cohostLink(window.location.origin, uniqueID!, code);
                   await navigator.clipboard.writeText(url);
                 } catch {
                   setActionError("Could not copy co-host link to clipboard.");
@@ -353,7 +365,7 @@ export default function GameHost({ solo = false }: { solo?: boolean } = {}) {
           />
           )}
 
-          {!solo && isOwner && pendingRegistrations.length > 0 && (
+          {!solo && (isOwner || isCohost) && pendingRegistrations.length > 0 && (
             <div className="bg-card/60 backdrop-blur-md p-4 rounded-2xl border border-accent/40 shadow-lg space-y-2" data-testid="host-team-requests">
               <h3 className="text-sm uppercase tracking-wider font-bold text-accent">
                 Team Join Requests ({pendingRegistrations.length})
@@ -413,6 +425,9 @@ export default function GameHost({ solo = false }: { solo?: boolean } = {}) {
             onToggleLock={toggleLockTeam}
             onKickTeam={kickTeam}
           />
+          {!solo && uniqueID && (
+            <HostTeamPins uniqueID={uniqueID} teams={teams} pins={teamPins} onRotate={(id) => void rotatePin(id)} />
+          )}
         </div>
       </div>
 

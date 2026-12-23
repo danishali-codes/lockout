@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import pb from "@/pb";
+import { roomOptions } from "@/lib/room";
 import type { GameRecord } from "@/lib/pbTypes";
 
 /**
@@ -28,7 +29,7 @@ export function useGameSubscription(
     (async () => {
       unsubscribe = await pb.collection("games").subscribe<GameRecord>(gameId, (e) => {
         if (!cancelled) cb.current(e.record);
-      });
+      }, roomOptions());
       if (cancelled) {
         unsubscribe().catch(() => {});
         return;

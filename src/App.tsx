@@ -1,6 +1,7 @@
 import GameSetup from "./pages/GameSetup";
 import GameHistory from "./pages/GameHistory";
-import { BrowserRouter, Routes, Route, Navigate, useSearchParams } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useParams, useSearchParams } from "react-router-dom";
+import { readCohostCode } from "@/lib/room";
 import { ThemeProvider } from "@/components/theme-provider";
 import GameJoinPage from "./pages/GameJoinPage";
 import GameHost from "./pages/GameHost";
@@ -29,7 +30,11 @@ function PrivateRoute({ children }: { children: React.ReactElement }) {
 
 function HostRoute({ children }: { children: React.ReactElement }) {
   const [searchParams] = useSearchParams();
-  if (searchParams.get("cohost")) {
+  const location = useLocation();
+  const { uniqueID } = useParams();
+  // Co-hosts don't log in: their secret code (from the link's #cohost=...)
+  // is checked by the server on every request.
+  if (searchParams.get("cohost") || readCohostCode(uniqueID, location)) {
     return children;
   }
   return <PrivateRoute>{children}</PrivateRoute>;

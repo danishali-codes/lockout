@@ -88,6 +88,22 @@ function run(cmd, args, env) {
   });
 }
 
+async function setRateLimiter(url, enabled) {
+  const auth = await fetch(`${url}/api/collections/_superusers/auth-with-password`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ identity: SUPERUSER_EMAIL, password: SUPERUSER_PASSWORD }),
+  }).then((r) => r.json());
+  const headers = { "content-type": "application/json", authorization: auth.token };
+  const settings = await fetch(`${url}/api/settings`, { headers }).then((r) => r.json());
+  const res = await fetch(`${url}/api/settings`, {
+    method: "PATCH",
+    headers,
+    body: JSON.stringify({ rateLimits: { ...settings.rateLimits, enabled } }),
+  });
+  if (!res.ok) throw new Error(`could not update rate limiter: ${res.status}`);
+}
+
 /**
  * Starts PocketBase with a fresh schema and seed data.
  * Returns { url, env, stop }.
@@ -100,7 +116,16 @@ export async function startTestPocketBase({ seed = true, init = true, log = fals
 
   // Keep generated migrations inside the throwaway dir and don't write any:
   // the schema comes from init-db.mjs, not from migration files.
-  const dirs = [`--dir=${dataDir}`, `--migrationsDir=${path.join(dataDir, "migrations")}`, "--automigrate=false"];
+  // Server hooks come from the repo's pb_hooks/ (PB_HOOKS_DIR overrides it,
+  // e.g. an empty dir to test an upgrade before the hooks are deployed).
+  const hooksDir = process.env.PB_HOOKS_DIR || path.join(ROOT, "pb_hooks");
+  const dirs = [
+    `--dir=${dataDir}`,
+    `--migrationsDir=${path.join(dataDir, "migrations")}`,
+    `--hooksDir=${hooksDir}`,
+    "--hooksWatch=false",
+    "--automigrate=false",
+  ];
   const su = spawnSync(BIN, ["superuser", "upsert", SUPERUSER_EMAIL, SUPERUSER_PASSWORD, ...dirs], { encoding: "utf8" });
   if (su.status !== 0) throw new Error(`superuser upsert failed: ${su.stderr || su.stdout}`);
 
@@ -133,6 +158,10 @@ export async function startTestPocketBase({ seed = true, init = true, log = fals
     const node = process.execPath;
     if (init && (await run(node, [path.join(ROOT, "scripts/init-db.mjs"), "--sync-rules"], env)) !== 0) throw new Error("init-db.mjs failed");
     if (seed && (await run(node, [path.join(ROOT, "scripts/seed-test.mjs")], env)) !== 0) throw new Error("seed-test.mjs failed");
+    // init-db.mjs turns on PocketBase's per-IP rate limiter. Every test runs
+    // from one IP, so switch it off here (PB_RATE_LIMITS=1 keeps it on);
+    // e2e/security.spec.ts switches it on to check it.
+    if (init && process.env.PB_RATE_LIMITS !== "1") await setRateLimiter(url, false);
     return { url, env, stop, dataDir };
   } catch (err) {
     await stop();
