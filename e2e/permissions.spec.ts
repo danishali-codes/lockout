@@ -146,3 +146,48 @@ test("answers stay hidden from guests until reveal and require an active questio
 
   await host.collection("games").delete(game.id);
 });
+
+test("guest actions are refused during pause or after game over", async () => {
+  const host = await userPb(HOST_EMAIL, HOST_PASSWORD);
+  const guest = guestPb();
+  const game = await createGameViaApi(host, TEAMS.slice(0, 2));
+  try {
+    const tpl = await host.collection("game_templates").getOne(game.template);
+    const question = tpl.questions[0];
+    const team = game.teams[0];
+    await host.collection("games").update(game.id, {
+      currentActiveQuestion: question, buzzRound: 1, buzzerUnlocked: true, showAnswer: false,
+      allInPhase: "wager", settings: { allowSelfRegistration: true },
+    });
+    const actions = [
+      () => guest.collection("buzzes").create({ game: game.id, team, round: 1 }),
+      () => guest.collection("answers").create({ game: game.id, team, round: 1, question, value: "42" }),
+      () => guest.collection("wagers").create({ game: game.id, team, amount: 1 }),
+      () => guest.collection("team_registrations").create({ game: game.id, name: "New Team", status: "pending" }),
+    ];
+    await host.collection("games").update(game.id, { paused: true });
+    for (const action of actions) await expectRejected(action());
+    await host.collection("games").update(game.id, { paused: false, gameOver: true });
+    for (const action of actions) await expectRejected(action());
+    await host.collection("games").update(game.id, { gameOver: false });
+    for (const action of actions) expect((await action()).id).toBeTruthy();
+  } finally {
+    await host.collection("games").delete(game.id);
+  }
+});
+
+test("phone team registration requires the host to enable it", async () => {
+  const host = await userPb(HOST_EMAIL, HOST_PASSWORD);
+  const guest = guestPb();
+  const game = await createGameViaApi(host, TEAMS.slice(0, 2));
+  try {
+    const request = { game: game.id, name: "New Team", status: "pending" };
+    await expectRejected(guest.collection("team_registrations").create(request));
+    await host.collection("games").update(game.id, { settings: { allowSelfRegistration: false } });
+    await expectRejected(guest.collection("team_registrations").create(request));
+    await host.collection("games").update(game.id, { settings: { allowSelfRegistration: true } });
+    expect((await guest.collection("team_registrations").create(request)).id).toBeTruthy();
+  } finally {
+    await host.collection("games").delete(game.id);
+  }
+});
