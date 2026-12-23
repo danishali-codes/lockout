@@ -534,10 +534,20 @@ routerAdd(
     for (const k in patch) {
       if (PATCHABLE.indexOf(k) < 0) L.fail(400, `"${k}" can't be changed with a score update.`);
     }
+    const expectRev = body.expectRev === undefined || body.expectRev === null ? null : Number(body.expectRev);
+    if (expectRev !== null && !Number.isInteger(expectRev)) L.fail(400, "Invalid revision.");
     let saved = null;
     let nothingToUndo = false;
+    let stale = false;
     e.app.runInTransaction((txApp) => {
       const fresh = txApp.findRecordById("games", game.id);
+      // State-advancing score changes (All In reveal, Wildcard result) carry the
+      // revision they were computed from, so a second host's duplicate click
+      // can't apply the same step twice.
+      if (expectRev !== null && fresh.getInt("rev") !== expectRev) {
+        stale = true;
+        return;
+      }
       let history = L.json(fresh, "scoreHistory", []);
       if (!Array.isArray(history)) history = [];
       if (body.undo) {
@@ -570,6 +580,7 @@ routerAdd(
       txApp.save(fresh);
       saved = fresh;
     });
+    if (stale) L.fail(409, "The game changed since this was computed. Reload and try again.", "stale_revision");
     if (nothingToUndo) L.fail(409, "Nothing to undo.");
     $apis.enrichRecord(e, saved);
     return e.json(200, saved);
