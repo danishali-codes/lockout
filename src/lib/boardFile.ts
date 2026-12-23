@@ -152,6 +152,7 @@ export function parseBoardJson(text: string, fallbackTitle = "Imported board"): 
         question: String(q?.question ?? "").trim(),
         answer: String(q?.answer ?? "").trim(),
         ...(q?.hint ? { hint: String(q.hint).trim() } : {}),
+        ...(typeof q?.mediaUrl === "string" && q.mediaUrl.trim() ? { mediaUrl: q.mediaUrl.trim() } : {}),
       })),
     };
   });
