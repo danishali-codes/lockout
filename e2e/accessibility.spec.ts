@@ -4,14 +4,25 @@ import { createGameViaUI, hostOpenFirstQuestion, loginAsHost, openBuzzer, openTv
 
 // Automated WCAG 2.1 A/AA scan of every screen a player, spectator or host
 // sees. Serious and critical findings fail the test; the rest are printed.
+// Scans run with the system "reduce motion" setting on, which the app honours
+// by skipping fades and transitions, so contrast is measured on final colours.
+test.use({ reducedMotion: "reduce" });
+
 async function scan(page: Page, label: string) {
+  // Pages from helper-made contexts don't inherit test.use; the app follows
+  // the setting live.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   // Measure contrast on the settled screen. Entrance fades are driven from
   // JavaScript (framer-motion) and CSS transitions change tab colours, and slow
   // CI runners (WebKit especially) can still be mid-fade after a fixed delay.
   // Wait until opacity and colours stop changing, ignoring elements that loop
   // forever on purpose (pulsing buzzers, timers).
   await page.waitForTimeout(500);
-  await page.evaluate(() => delete (window as unknown as { __a11yLast?: string }).__a11yLast);
+  await page.evaluate(() => {
+    const w = window as unknown as { __a11yLast?: string; __a11ySame?: number };
+    delete w.__a11yLast;
+    delete w.__a11ySame;
+  });
   await page
     .waitForFunction(
       () => {
@@ -25,9 +36,10 @@ async function scan(page: Page, label: string) {
             return `${cs.opacity}|${cs.color}|${cs.backgroundColor}`;
           })
           .join(";");
-        const settled = sample === w.__a11yLast;
-        w.__a11yLast = sample;
-        return settled;
+        const w2 = w as unknown as { __a11yLast?: string; __a11ySame?: number };
+        w2.__a11ySame = sample === w2.__a11yLast ? (w2.__a11ySame ?? 0) + 1 : 0;
+        w2.__a11yLast = sample;
+        return w2.__a11ySame >= 2;
       },
       undefined,
       { timeout: 10_000, polling: 250 }
