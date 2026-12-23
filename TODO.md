@@ -44,7 +44,7 @@ Status: **not ready for a public launch**. Launch scope confirmed by the owner: 
 - #29 — normalize join codes and preserve media URLs in JSON imports; CI passed (76 unit, 41 E2E passed; 2 opt-in specs skipped). https://github.com/danishali-codes/lockout/actions/runs/51298818038
 - #30 — server-side paused/finished-game restrictions and self-registration setting; CI passed (68 unit, 42 E2E passed; 2 opt-in specs skipped). https://github.com/danishali-codes/lockout/actions/runs/51298872472. Team identity, locks, deadlines and secrecy are still open.
 - #31 — additional co-host/registration ownership checks, including legacy host-less games. Stacked on #30; CI passed (68 unit, 44 E2E passed; 2 opt-in specs skipped). https://github.com/danishali-codes/lockout/actions/runs/51299471007
-- #32 — registration requests restricted to the host/authorized co-host; direct API regression tests added. Stacked on #31; CI pending. No production operations.
+- #32 — registration requests restricted to the host/authorized co-host; direct API regression tests added. Stacked on #31; CI passed (68 unit, 45 E2E passed; 2 opt-in specs skipped). https://github.com/danishali-codes/lockout/actions/runs/51300082023. No production operations.
 
 ## Evidence and constraints
 
