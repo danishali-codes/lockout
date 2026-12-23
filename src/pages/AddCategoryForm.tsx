@@ -65,7 +65,7 @@ export default function AddCategoryForm() {
       <div className="space-y-2">
           <label className="text-sm font-semibold">Difficulty</label>
           <Select value={difficulty} onValueChange={setDifficulty}>
-            <SelectTrigger className="bg-background text-foreground h-12">
+            <SelectTrigger aria-label="Difficulty" className="bg-background text-foreground h-12">
               <SelectValue placeholder="Select Difficulty" />
             </SelectTrigger>
             <SelectContent>

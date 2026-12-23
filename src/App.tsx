@@ -11,6 +11,7 @@ import Login from "./pages/auth/Login";
 import Register from "./pages/auth/Register";
 import React, { useEffect, useState } from "react";
 import pb from "@/pb";
+import { ErrorBoundary, NotFound } from "@/components/ErrorBoundary";
 
 function PrivateRoute({ children }: { children: React.ReactElement }) {
   const [isValid, setIsValid] = useState(() => pb.authStore.isValid);
@@ -42,6 +43,7 @@ function HostRoute({ children }: { children: React.ReactElement }) {
 
 function App() {
   return (
+    <ErrorBoundary>
     <ThemeProvider defaultTheme="dark" storageKey="ui-theme">
       <BrowserRouter>
         <Routes>
@@ -55,9 +57,11 @@ function App() {
           <Route path="/game/:uniqueID/watch" element={<GameBoard watch />} />
           <Route path="/game/:uniqueID/host" element={<HostRoute><GameHost /></HostRoute>} />
           <Route path="/game/:uniqueID/solo" element={<PrivateRoute><GameHost solo /></PrivateRoute>} />
+          <Route path="*" element={<NotFound />} />
         </Routes>
       </BrowserRouter>
     </ThemeProvider>
+    </ErrorBoundary>
   );
 }
 

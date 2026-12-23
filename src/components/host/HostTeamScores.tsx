@@ -169,7 +169,7 @@ export default function HostTeamScores({
                     size="sm"
                     variant="ghost"
                     onClick={() => onKickTeam(team.id)}
-                    aria-label={`Remove ${team.name}`}
+                    aria-label={`Kick ${team.name}`}
                     className="text-muted-foreground hover:text-destructive"
                   >
                     Kick

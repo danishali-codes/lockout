@@ -41,7 +41,7 @@ export default function TimerDisplay({
           : isPaused
           ? "bg-muted border-border text-muted-foreground"
           : urgent
-          ? "bg-destructive text-destructive-foreground border-destructive animate-pulse"
+          ? "bg-destructive-solid text-destructive-foreground border-destructive animate-pulse"
           : "bg-accent/15 border-accent/40 text-accent"
       } ${className}`}
     >

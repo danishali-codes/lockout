@@ -5,6 +5,9 @@ import { requireLocalTestEndpoint } from "./src/lib/testEndpoint";
 // (scripts/test-pb.mjs) and passes its URL in PB_URL / VITE_PB_URL.
 const PB_URL = requireLocalTestEndpoint(process.env.PB_URL);
 
+// Player-facing flows that must work on every engine.
+const CROSS_BROWSER_SPECS = ["happy-path.spec.ts", "reconnect.spec.ts", "accessibility.spec.ts", "game-features.spec.ts"];
+
 const PORT = Number(process.env.E2E_PORT || 5179);
 
 export default defineConfig({
@@ -18,8 +21,18 @@ export default defineConfig({
   use: {
     baseURL: `http://127.0.0.1:${PORT}`,
     trace: "off",
-    ...devices["Desktop Chrome"],
   },
+  // Chromium runs everything. E2E_CROSS_BROWSER=1 adds WebKit (Safari, with
+  // iPhone phones) and Firefox for the core host/TV/phone flows.
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+    ...(process.env.E2E_CROSS_BROWSER
+      ? [
+          { name: "webkit", use: { ...devices["Desktop Safari"] }, testMatch: CROSS_BROWSER_SPECS },
+          { name: "firefox", use: { ...devices["Desktop Firefox"] }, testMatch: CROSS_BROWSER_SPECS },
+        ]
+      : []),
+  ],
   webServer: {
     command: `npx vite --host 127.0.0.1 --port ${PORT} --strictPort`,
     url: `http://127.0.0.1:${PORT}`,

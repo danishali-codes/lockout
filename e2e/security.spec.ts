@@ -586,13 +586,37 @@ test.describe("the server decides what counts", () => {
 test("PocketBase rate limits are configured and enforced for player routes", async () => {
   const settings = await admin.settings.getAll();
   const labels = (settings.rateLimits.rules as { label: string }[]).map((r) => r.label);
-  for (const l of ["POST /api/lockout/join", "POST /api/lockout/registrations", "/api/lockout/", "*:auth", "/api/"]) expect(labels).toContain(l);
+  for (const l of ["POST /api/lockout/join", "POST /api/lockout/registrations", "/api/lockout/", "*:auth", "users:create", "users:requestPasswordReset", "/api/"]) expect(labels).toContain(l);
   // The test harness turns the limiter off so specs can run quickly; switch it on here.
   await admin.settings.update({ rateLimits: { ...settings.rateLimits, enabled: true } });
   try {
     const statuses: number[] = [];
     for (let i = 0; i < 35; i++) statuses.push((await lockoutApi("/join", { method: "POST", body: { code: "NOPE99", pin: "AAAAAA" } })).status);
     expect(statuses).toContain(429);
+
+    // Bulk sign-ups and password-reset mail bombing from one address are slowed down too.
+    const signups: number[] = [];
+    for (let i = 0; i < 7; i++) {
+      const email = `ratelimit-${Date.now()}-${i}@lockout.test`;
+      const res = await fetch(`${PB_URL}/api/collections/users/records`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email, password: "rate-limit-pass-1", passwordConfirm: "rate-limit-pass-1" }),
+      });
+      signups.push(res.status);
+    }
+    expect(signups.slice(0, 5)).not.toContain(429);
+    expect(signups).toContain(429);
+    const resets: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const res = await fetch(`${PB_URL}/api/collections/users/request-password-reset`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: "host@lockout.test" }),
+      });
+      resets.push(res.status);
+    }
+    expect(resets).toContain(429);
   } finally {
     await admin.settings.update({ rateLimits: { ...settings.rateLimits, enabled: false } });
   }

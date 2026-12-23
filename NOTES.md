@@ -72,6 +72,15 @@ new rules, so do it in one maintenance window with no game running.
    score from host and co-host, approve a phone team request, run All In, end
    the game, and check `/history`.
 
+**Before a public launch**, also:
+- Set SMTP in PocketBase (Settings → Mail settings) so password resets and
+  verification emails are sent.
+- Decide the public domain. `index.html` still points `canonical`, `og:url`
+  and `og:image` at `jeopardy.danishali.dev`; update them with the DNS change.
+- Decide how long finished games are kept (see SECURITY.md, Data and privacy).
+- Watch PocketBase logs (Dashboard → Logs) for 429s and 5xx during the first
+  games; there is no other monitoring.
+
 **Rollback**: restore the step 1 backup (Settings → Backups → Restore; it
 restarts PocketBase), remove the two hook files and restart, and redeploy the
 previous frontend. `e2e/upgrade.spec.ts` rehearses backup → upgrade → restore.

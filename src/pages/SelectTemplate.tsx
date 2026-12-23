@@ -172,7 +172,7 @@ export default function SelectTemplate({ selectedTeams }: { selectedTeams: strin
           setSelectedTemplate(t || null);
         }}
       >
-        <SelectTrigger className="w-full md:w-2/3 h-12 text-md bg-background">
+        <SelectTrigger aria-label="Template" className="w-full md:w-2/3 h-12 text-md bg-background">
           <SelectValue placeholder="Choose a template..." />
         </SelectTrigger>
         <SelectContent>
