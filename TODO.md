@@ -5,7 +5,7 @@ Status: **not ready for a public launch**. Audit of main on 2026-12-23. Existing
 ## P0 — launch blockers
 
 - [x] Establish a green baseline: npm ci, npm run build, npm run lint, npm test, npm run e2e (isolated PocketBase). Baseline main CI and the checklist PR's initial CI passed; investigate any later failure before merging.
-- [ ] Isolate testing: reject non-loopback PocketBase in Playwright config and API helpers; make example environment safe by default. No test may use real data or credentials.
+- [ ] Isolate testing (implemented in #28; CI green, awaiting merge): reject non-loopback PocketBase in Playwright config and API helpers; make example environment safe by default. No test may use real data or credentials.
 - [ ] Fix public game privacy/fairness: games are enumerable; public question records expose answers and games.allIn exposes the final answer. Private templates cannot load on unauthenticated TV/phones. Design a scoped, redacted per-game read model; test private/public boards, pre-reveal secrecy and correct reveal, including spectators and cohosts.
 - [ ] Enforce server-side play eligibility: current buzz/answer rules do not check paused/game-over/locked team state; registration creation does not check allowSelfRegistration. Enforce the intended lifecycle (including cohosts, registration, deadlines and wager phases), with direct API rejection tests.
 - [ ] Decide whether anonymous team impersonation is acceptable for public launch. If not, introduce per-team join credentials, scoped/private submission reads, rate limiting and replay protection; test cross-team/game abuse. Even for trusted-party launch, disclose limits.
@@ -14,8 +14,8 @@ Status: **not ready for a public launch**. Audit of main on 2026-12-23. Existing
 
 ## P1 — essential polish and reliability
 
-- [ ] Accept lowercase game codes entered by phones; prevent URL path/query injection; test joining by entered code.
-- [ ] Fix JSON board media URL loss on round-trip; test export/import. Audit richer question types, uploaded media, and CSV format limitations; do not promise lossless export until supported.
+- [ ] Accept lowercase game codes entered by phones (#29, CI green; awaiting merge); prevent URL path/query injection; test joining by entered code.
+- [ ] Fix JSON board media URL loss on round-trip; test export/import (implemented in #29; CI green, awaiting merge). Audit richer question types, uploaded media, and CSV format limitations; do not promise lossless export until supported.
 - [ ] Review concurrent host/cohost score updates, history creation, duplicate submissions and retry semantics; test conflicting updates and recovery from reconnect.
 - [ ] Verify phone/TV/host workflow across mobile viewport, Chromium and at least one Safari/Firefox browser; smoke-test classic, special rounds, typed/MC/estimation, standalone/PWA, private boards, and reconnect.
 - [ ] Review PWA cache upgrade and offline behavior, accessibility (focus, contrast, keyboard, touch, screen-reader) and localization.
@@ -30,9 +30,10 @@ Status: **not ready for a public launch**. Audit of main on 2026-12-23. Existing
 
 ## Implementation PRs (unmerged)
 
-- #28 — isolate E2E endpoints and safe sample config; build, lint and unit tests passed, browser CI pending at the time of this update.
-- #29 — normalize join codes and preserve media URLs in JSON imports; build, lint and unit tests passed, browser CI pending.
-- #30 — server-side paused/finished-game restrictions and self-registration setting; full CI pending. Team identity, locks, deadlines and secrecy are still open.
+- #28 — isolate E2E endpoints and safe sample config; CI passed (80 unit, 40 E2E passed; 2 opt-in specs skipped). https://github.com/danishali-codes/lockout/actions/runs/51298626485
+- #29 — normalize join codes and preserve media URLs in JSON imports; CI passed (76 unit, 41 E2E passed; 2 opt-in specs skipped). https://github.com/danishali-codes/lockout/actions/runs/51298818038
+- #30 — server-side paused/finished-game restrictions and self-registration setting; CI passed (68 unit, 42 E2E passed; 2 opt-in specs skipped). https://github.com/danishali-codes/lockout/actions/runs/51298872472. Team identity, locks, deadlines and secrecy are still open.
+- #31 — additional co-host/registration ownership checks, including legacy host-less games. Stacked on #30; review #30 first and do not merge into production without approval. CI pending.
 
 ## Evidence and constraints
 
