@@ -45,7 +45,8 @@ Status: **P0 engineering work done in the security PR (branch claude/project-thr
 
 ## Polish PR evidence (local run, 2026-12-23)
 
-- `npm audit`: 0 vulnerabilities. Build and lint pass. `npm test`: 105/105. `npm run e2e`: 70 passed, 2 opt-in skipped (adds accessibility.spec.ts and sign-up/reset rate limits). WebKit and Firefox run in CI only (browser downloads are blocked in this environment).
+- `npm audit`: 0 vulnerabilities. Build and lint pass. `npm test`: 110/110. `npm run e2e`: 71 passed, 2 opt-in skipped (adds accessibility.spec.ts, sign-up/reset rate limits and the duplicate All In reveal test). CI cross-browser job (WebKit with iPhone 14 phones, Firefox): 56 passed, 0 flaky, https://github.com/danishali-codes/lockout/actions/runs/51323559955
+- Reduced-motion support (reducedMotion.test.ts); the accessibility scans run with it on.
 - Crash screen and not-found page (ErrorBoundary.test.tsx, accessibility.spec.ts).
 
 ## Earlier PRs (all merged into main on 2026-12-23)
