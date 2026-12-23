@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import pb from "@/pb";
+import { roomOptions } from "@/lib/room";
 import { currentQueue, type Buzz } from "@/lib/buzzes";
 
 /**
@@ -41,7 +42,7 @@ export function useBuzzes(gameId: string | undefined, round: number, reloadKey =
           if (e.action === "delete") setAll((prev) => prev.filter((x) => x.id !== e.record.id));
           else add([e.record]);
         },
-        { filter: pb.filter("game = {:game}", { game: gameId }) }
+        roomOptions({ filter: pb.filter("game = {:game}", { game: gameId }) })
       );
       if (cancelled) unsubscribe().catch(() => {});
     })().catch((err) => console.error("Failed to subscribe to buzzes:", err));

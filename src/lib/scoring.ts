@@ -106,6 +106,23 @@ export function allInMaxWager(
   return Math.max(score, 0);
 }
 
+/**
+ * Score change for revealing one team's All In result. The cap matches the one
+ * the server used to accept the wager: the top tile value scaled for the round
+ * (`roundFactor`), so an accepted wager is always scored in full.
+ */
+export function allInRevealDelta(
+  wager: number,
+  correct: boolean,
+  score: number,
+  settings: GameSettings | null | undefined,
+  baseTopValue: number,
+  roundFactor = 1
+): number {
+  const amount = clampWager(wager, allInMaxWager(score, settings, baseTopValue * roundFactor));
+  return correct ? amount : -amount;
+}
+
 export function clampWager(amount: number, max: number): number {
   if (!Number.isFinite(amount)) return 0;
   return Math.min(Math.max(Math.round(amount), 0), max);

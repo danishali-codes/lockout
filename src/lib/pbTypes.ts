@@ -102,7 +102,8 @@ export type GameMode = "classic" | "rounds" | "elimination" | "speed" | "solo";
 
 export interface TiebreakerState {
   question: string;
-  answer: string;
+  /** Hidden from players until `showAnswer`. */
+  answer?: string;
   showAnswer?: boolean;
 }
 
@@ -158,10 +159,32 @@ export interface GameRecord extends RecordModel {
   round?: number;
   eliminatedTeams?: string[];
   tiebreaker?: TiebreakerState | null;
+  /** Server-managed: board layout without question text (see pb_hooks). */
+  publicBoard?: { categories: string[]; tiles: { id: string; value: number }[][] } | null;
+  /** Server-managed: what everyone may see of the active question. */
+  reveal?: RevealState | null;
+  /** Server-managed revision, for optimistic concurrency between hosts. */
+  rev?: number;
   expand?: {
     template?: GameTemplateRecord;
     teams?: TeamRecord[];
   };
+}
+
+export interface RevealState {
+  id: string;
+  category?: string;
+  col?: number;
+  row?: number;
+  value?: number;
+  questionType?: QuestionType;
+  promptVisible?: boolean;
+  question?: string;
+  answer?: string;
+  mediaRef?: string;
+  mediaUrl?: string;
+  mediaType?: MediaKind;
+  options?: string[];
 }
 
 export interface BoardQuestion {

@@ -7,7 +7,8 @@ Lockout is a quiz night game for one TV and everyone's phone, built with React, 
 ## Features
 
 ### Core gameplay
-- **Fair server-ordered buzzing**: each buzz is recorded on PocketBase with server timestamps so phone clocks never matter and simultaneous buzzes are never lost. Includes a client-side tap rate-limit guard.
+- **Fair server-ordered buzzing**: each buzz is recorded on PocketBase with server timestamps so phone clocks never matter and simultaneous buzzes are never lost. The server checks every buzz, answer and wager against the game state (open buzzers, round, timers, locks, eliminations, wager caps) and rate limits taps.
+- **Team PINs**: each team joins on its phones with its own PIN (or a per-team QR code). A game code only opens the room; it never lets someone play as a team. See [SECURITY.md](SECURITY.md).
 - **TV board & Host dashboard**: live scores, question reveal, buzz queue with time gaps, **Undo** last score change (persisted across reloads), and manual score adjustments.
 - **Wildcard tiles**: host marks hidden tiles on the board; the choosing team wagers and plays alone.
 - **All In**: final wagering round where every team submits a hidden wager on their phone and the TV reveals results one by one, lowest score first.
@@ -41,10 +42,10 @@ Lockout is a quiz night game for one TV and everyone's phone, built with React, 
 | `/` | Game setup, team manager, content library, import/export (host) |
 | `/history` | Completed games log, team leaderboard, CSV export (host) |
 | `/game` | Player join page (enter game code) |
-| `/game/:uniqueID` | Phone buzzer / answer / wager client |
+| `/game/:uniqueID` | Phone buzzer / answer / wager client (join with a team PIN; `#pin=` in team QR links) |
 | `/game/:uniqueID/board` | TV board display |
 | `/game/:uniqueID/watch` | Read-only spectator view |
-| `/game/:uniqueID/host` | Host dashboard (also accepts `?cohost=<code>` for co-hosts) |
+| `/game/:uniqueID/host` | Host dashboard (co-host links add `#cohost=<code>`) |
 | `/game/:uniqueID/solo` | Single-screen solo mode |
 
 ## Brand
@@ -81,7 +82,7 @@ CI (`.github/workflows/ci.yml`) runs build, lint, unit tests, and E2E tests on e
 
 ## Database setup and upgrades
 
-The app expects a PocketBase (`v0.23+`) server. `scripts/init-db.mjs` creates or upgrades all collections (`users`, `teams`, `question_categories`, `questions`, `game_templates`, `games`, `game_cohosts`, `buzzes`, `wagers`, `answers`, `team_registrations`, `game_history`), fields, indexes, and access rules, and enables the batch API:
+The app expects a PocketBase (`v0.23+`) server **with the Lockout hooks** from `pb_hooks/` copied into its `pb_hooks` directory (they validate player actions and keep answers secret; see SECURITY.md). `scripts/init-db.mjs` refuses to run until it can see them. It creates or upgrades all collections (`users`, `teams`, `question_categories`, `questions`, `game_templates`, `games`, `game_cohosts`, `buzzes`, `wagers`, `answers`, `team_registrations`, `game_boards`, `game_secrets`, `team_sessions`, `game_history`), fields, indexes, access rules and rate limits, and enables the batch API:
 
 ```bash
 PB_URL=https://pb.example.com PB_SUPERUSER_EMAIL=... PB_SUPERUSER_PASSWORD='...' \
@@ -90,12 +91,12 @@ PB_URL=https://pb.example.com PB_SUPERUSER_EMAIL=... PB_SUPERUSER_PASSWORD='...'
   node scripts/init-db.mjs --sync-rules             # apply
 ```
 
-Re-running is safe: it only adds missing collections, fields, and indexes and never deletes existing data or alters existing field types. Access rules on existing collections are only updated when `--sync-rules` is passed (otherwise warnings are printed). It also backfills `games.host` for pre-v2 games from their template owner.
+Re-running is safe: it only adds missing collections, fields, and indexes and never deletes existing data or alters existing field types. The production upgrade order (hooks first, backup, rollback) is in [NOTES.md](NOTES.md). Access rules on existing collections are only updated when `--sync-rules` is passed (otherwise warnings are printed). It also backfills `games.host` for pre-v2 games from their template owner.
 
 ## How buzzing and co-hosting work
 
-- **Buzzers**: Each buzz is a record in `buzzes` (`game`, `team`, `round`, server `created`) with a unique index on `(game, round, team)`. Opening, clearing, or advancing from buzzers atomically increments `games.buzzRound` (`buzzRound+`). PocketBase rules only allow creating a buzz while `game.buzzerUnlocked = true`, for the current `buzzRound`, and for a team in that game; guests cannot edit/delete buzzes or modify `games`. Order is sorted by server `created, id`.
-- **Co-hosts**: Clicking **Co-Host Link** creates (or reuses) a secret code in `game_cohosts`, which only the primary `game.host` can read. Sharing `/game/:uniqueID/host?cohost=<code>` lets a co-host run the board, timers, buzzers, scoring, wagers, and answers via the `x-cohost-code` request header, without exposing the code on public `games` records or allowing ownership changes/deletion.
+- **Buzzers**: Each buzz is a record in `buzzes` (`game`, `team`, `round`, server `created`) with a unique index on `(game, round, team)`. Opening, clearing, or advancing from buzzers atomically increments `games.buzzRound` (`buzzRound+`). Phones buzz through `POST /api/lockout/buzz` with their team session; the server only records it while buzzers are open, for the current round, for a team that may play. Nobody can edit or delete buzzes. Order is sorted by server `created, id`.
+- **Co-hosts**: Clicking **Co-Host Link** creates (or reuses) a secret code in `game_cohosts`, which only the primary `game.host` can read. Sharing `/game/:uniqueID/host#cohost=<code>` lets a co-host run the board, timers, buzzers, scoring, wagers, answers and team requests via the `x-cohost-code` request header, without exposing the code on public `games` records or in server logs, and without allowing ownership changes/deletion.
 
 ## Contribution
 

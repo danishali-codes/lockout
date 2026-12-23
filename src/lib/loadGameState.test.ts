@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import type PocketBase from "pocketbase";
-import { buildBoardFromRecords, defaultRowValues, findQuestionPosition, loadGameState } from "./loadGameState";
+import {
+  activeFromReveal,
+  boardFromPublic,
+  buildBoardFromRecords,
+  defaultRowValues,
+  findQuestionPosition,
+  loadGameState,
+  mediaRefUrl,
+} from "./loadGameState";
 import type { QuestionCategoryRecord, QuestionRecord } from "./pbTypes";
 
 const cat = (id: string, name: string): QuestionCategoryRecord =>
@@ -74,16 +82,15 @@ describe("loadGameState", () => {
     expect(getFullList).toHaveBeenCalledTimes(1);
   });
 
-  it("uses expand.template and expand.teams and guards empty template.questions", async () => {
+  it("reads the room with the code header, builds the public board and never touches the library", async () => {
     const gamesGetFullList = vi.fn().mockResolvedValue([
       {
         id: "g1",
         uniqueID: "ABC12",
-        template: "tpl1",
         teams: ["t2", "t1"],
         teamScores: [{ id: "t1", score: 300 }],
+        publicBoard: { categories: ["General"], tiles: [[{ id: "x1", value: 100 }]] },
         expand: {
-          template: { id: "tpl1", title: "Empty", categories: ["c1"], questions: [] },
           teams: [
             { id: "t1", name: "Alpha" },
             { id: "t2", name: "Beta" },
@@ -91,29 +98,71 @@ describe("loadGameState", () => {
         },
       },
     ]);
-    const catsGetFullList = vi.fn().mockResolvedValue([cat("c1", "General")]);
-    const qsGetFullList = vi.fn();
-
     const pb = {
       filter: vi.fn((expr: string, params: Record<string, string>) => `${expr}:${JSON.stringify(params)}`),
       collection: vi.fn((name: string) => {
         if (name === "games") return { getFullList: gamesGetFullList };
-        if (name === "question_categories") return { getFullList: catsGetFullList };
-        if (name === "questions") return { getFullList: qsGetFullList };
         throw new Error(`Unexpected collection: ${name}`);
       }),
+      send: vi.fn(),
     } as unknown as PocketBase;
 
-    const result = await loadGameState(pb, "ABC12");
+    const result = await loadGameState(pb, "abc12");
+    expect(gamesGetFullList.mock.calls[0][0].headers).toEqual({ "x-lockout-game": "ABC12" });
     expect(result.notFound).toBe(false);
     if (!result.notFound) {
       expect(result.categories).toEqual(["General"]);
-      expect(result.questions).toEqual([[]]);
+      expect(result.questions).toEqual([[{ id: "x1", value: 100, question: "", answer: "" }]]);
       expect(result.teams).toEqual([
         { id: "t2", name: "Beta", score: 0 },
         { id: "t1", name: "Alpha", score: 300 },
       ]);
     }
-    expect(qsGetFullList).not.toHaveBeenCalled();
+    expect((pb as unknown as { send: ReturnType<typeof vi.fn> }).send).not.toHaveBeenCalled();
+  });
+
+  it("loads the full board from the host route for hosts and co-hosts", async () => {
+    const pb = {
+      baseURL: "http://pb.test",
+      filter: vi.fn(() => "f"),
+      collection: vi.fn(() => ({
+        getFullList: vi.fn().mockResolvedValue([{ id: "g1", uniqueID: "ABC12", teams: [], expand: { teams: [] } }]),
+      })),
+      send: vi.fn().mockResolvedValue({
+        categories: ["Sci"],
+        questions: [[{ id: "x1", value: 100, question: "Q", answer: "A", mediaRef: "col/rec/pic.png", mediaType: "image" }]],
+      }),
+    } as unknown as PocketBase;
+    const result = await loadGameState(pb, "ABC12", { admin: true });
+    expect((pb as unknown as { send: ReturnType<typeof vi.fn> }).send.mock.calls[0][0]).toBe("/api/lockout/games/ABC12/board");
+    if (result.notFound) throw new Error("expected a game");
+    expect(result.questions[0][0]).toEqual({
+      id: "x1", value: 100, question: "Q", answer: "A", mediaUrl: "http://pb.test/api/files/col/rec/pic.png", mediaType: "image",
+    });
+  });
+});
+
+describe("activeFromReveal / boardFromPublic", () => {
+  const board = boardFromPublic({ categories: ["A"], tiles: [[{ id: "x1", value: 100 }, { id: "x2", value: 200 }]] }).questions;
+
+  it("shows nothing without an active question", () => {
+    expect(activeFromReveal(null, { currentActiveQuestion: "", reveal: null }, board)).toBeNull();
+  });
+
+  it("uses the server's reveal for the prompt and answer, and the board's (scaled) value", () => {
+    const scaled = board.map((col) => col.map((q) => ({ ...q, value: q.value * 2 })));
+    expect(
+      activeFromReveal(null, { currentActiveQuestion: "x2", reveal: { id: "x2", question: "Prompt", questionType: "typed" } }, scaled)
+    ).toEqual({ id: "x2", question: "Prompt", answer: "", value: 400, questionType: "typed" });
+  });
+
+  it("ignores a stale reveal for another tile", () => {
+    expect(activeFromReveal(null, { currentActiveQuestion: "x1", reveal: { id: "x2", question: "Old", answer: "Old" } }, board)).toEqual({
+      id: "x1", value: 100, question: "", answer: "",
+    });
+  });
+
+  it("builds file URLs from media references safely", () => {
+    expect(mediaRefUrl({ baseURL: "http://pb.test/" } as PocketBase, "c/r/a b.png")).toBe("http://pb.test/api/files/c/r/a%20b.png");
   });
 });

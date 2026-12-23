@@ -72,12 +72,28 @@ export async function openTv(browser: Browser, code: string) {
   return { ctx, page };
 }
 
-/** Opens a phone buzzer in its own browser context and picks a team. */
-export async function openBuzzer(browser: Browser, code: string, team: string): Promise<{ ctx: BrowserContext; page: Page }> {
+/** The join PIN for a team (by name) in a game, as the host's screen shows it. */
+export async function pinFor(code: string, team: string, hostClient?: PocketBase): Promise<string> {
+  const host = hostClient ?? (await userPb(HOST_EMAIL, HOST_PASSWORD));
+  const teams = await roomPb(code).collection("teams").getFullList();
+  const id = teams.find((t) => t.name === team)?.id;
+  if (!id) throw new Error(`No team "${team}" in game ${code}`);
+  return (await teamPins(host, code))[id];
+}
+
+/** Opens a phone buzzer in its own browser context and joins a team with its PIN. */
+export async function openBuzzer(
+  browser: Browser,
+  code: string,
+  team: string,
+  hostClient?: PocketBase
+): Promise<{ ctx: BrowserContext; page: Page }> {
   const ctx = await browser.newContext({ ...devices["Pixel 7"] });
   const page = await ctx.newPage();
+  const pin = await pinFor(code, team, hostClient);
   await page.goto(`/game/${code}`);
-  await page.getByRole("button", { name: team, exact: true }).click();
+  await page.getByLabel("Team PIN").fill(pin);
+  await page.getByRole("button", { name: "Join", exact: true }).click();
   await expect(page.getByText(`Team: ${team}`)).toBeVisible();
   return { ctx, page };
 }
@@ -144,4 +160,52 @@ export async function seedPortfolioGame(api: PocketBase, code: string, board: { 
     uniqueID: code, title: "Game: Friday Quiz", template: tpl.id, host: me, teams: [pixel.id, byte.id],
     teamScores: [{ id: pixel.id, score: 0 }, { id: byte.id, score: 0 }], answeredQuestions: [], buzzRound: 0,
   });
+}
+
+/** A guest client "in the room": sends the game code header the server requires to read room data. */
+export function roomPb(code: string, extraHeaders: Record<string, string> = {}) {
+  const pb = guestPb();
+  pb.beforeSend = (url, options) => {
+    options.headers = { ...(options.headers as Record<string, string>), "x-lockout-game": code, ...extraHeaders };
+    return { url, options };
+  };
+  return pb;
+}
+
+export type LockoutResponse = { status: number; body: any };
+
+/** Calls a Lockout server route (`/api/lockout/...`) directly, like an untrusted client would. */
+export async function lockoutApi(
+  path: string,
+  { method = "GET", body, headers = {}, auth }: { method?: string; body?: unknown; headers?: Record<string, string>; auth?: PocketBase } = {}
+): Promise<LockoutResponse> {
+  const h: Record<string, string> = { ...headers };
+  if (body !== undefined) h["content-type"] = "application/json";
+  if (auth?.authStore.token) h["authorization"] = auth.authStore.token;
+  const res = await fetch(`${PB_URL}/api/lockout${path}`, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await res.text();
+  let parsed: any = text;
+  try { parsed = JSON.parse(text); } catch { /* not JSON */ }
+  return { status: res.status, body: parsed };
+}
+
+/** The host's per-team join PINs for a game. */
+export async function teamPins(host: PocketBase, code: string): Promise<Record<string, string>> {
+  const res = await lockoutApi(`/games/${code}/pins`, { auth: host });
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return res.body.pins;
+}
+
+/** Joins a team with its PIN and returns the session token. */
+export async function joinTeam(host: PocketBase, code: string, teamId: string): Promise<string> {
+  const pins = await teamPins(host, code);
+  const res = await lockoutApi("/join", { method: "POST", body: { code, pin: pins[teamId] } });
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  expect(res.body.team.id).toBe(teamId);
+  return res.body.token;
+}
+
+/** Sends a player action with a team session token. */
+export function teamAction(token: string, action: "buzz" | "answer" | "wager", body: unknown) {
+  return lockoutApi(`/${action}`, { method: "POST", body, headers: { "x-lockout-team": token } });
 }

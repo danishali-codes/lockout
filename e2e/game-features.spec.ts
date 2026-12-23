@@ -684,9 +684,15 @@ test("Co-host link: co-host opens board without host login, controls buzzers, an
 
   const cohostCtx = await browser.newContext();
   const cohost = await cohostCtx.newPage();
-  await cohost.goto(`/game/${game.uniqueID}/host?cohost=${rec.code}`);
+  // Links carry the code in the fragment, which never reaches a server log.
+  expect(rec.code).toMatch(/^[A-Z2-9]{16}$/);
+  await cohost.goto(`/game/${game.uniqueID}/host#cohost=${rec.code}`);
   await expect(cohost.getByTestId("cohost-badge")).toBeVisible();
   await expect(cohost.getByRole("button", { name: "Co-Host Link" })).toHaveCount(0);
+  expect(cohost.url()).not.toContain(rec.code);
+  // A reload in the same tab keeps co-host access.
+  await cohost.reload();
+  await expect(cohost.getByTestId("cohost-badge")).toBeVisible();
 
   // Co-host selects a tile and scores Team 1; primary host stays in sync.
   await cohost.getByRole("button", { name: "100", exact: true }).first().click();
@@ -694,6 +700,28 @@ test("Co-host link: co-host opens board without host login, controls buzzers, an
   await cohost.getByRole("button", { name: "Correct: add points to Team 1" }).click();
   await expect(cohost.getByTestId("host-score-Team 1")).toHaveText("100");
   await expect(host.getByTestId("host-score-Team 1")).toHaveText("100");
+
+  // Host and co-host score at the same moment: both changes count.
+  await Promise.all([
+    cohost.getByRole("button", { name: "Correct: add points to Team 2" }).click(),
+    host.getByRole("button", { name: "Correct: add points to Team 2" }).click(),
+  ]);
+  await expect(host.getByTestId("host-score-Team 2")).toHaveText("200");
+  await expect(cohost.getByTestId("host-score-Team 2")).toHaveText("200");
+
+  // The co-host sees team PINs and can approve a phone's team request.
+  await expect(cohost.getByTestId("team-pins")).toBeVisible();
+  await api.collection("games").update(game.id, { settings: { ...(game.settings ?? {}), allowSelfRegistration: true } });
+  const phoneCtx = await browser.newContext();
+  const phone = await phoneCtx.newPage();
+  await phone.goto(`/game/${game.uniqueID}`);
+  await phone.getByLabel("New Team Name").fill("Latecomers");
+  await phone.getByRole("button", { name: "Request to Join" }).click();
+  await expect(cohost.getByTestId("host-team-requests")).toContainText("Latecomers");
+  await cohost.getByRole("button", { name: "Approve" }).click();
+  await expect(phone.getByText("Team: Latecomers")).toBeVisible();
+  await expect(host.getByTestId("host-score-Latecomers")).toHaveText("0");
+  await phoneCtx.close();
 
   await cohostCtx.close();
 });

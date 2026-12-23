@@ -18,6 +18,7 @@ const EMAIL = process.env.PB_SUPERUSER_EMAIL || process.env.ADMIN_EMAIL;
 const PASSWORD = process.env.PB_SUPERUSER_PASSWORD || process.env.ADMIN_PASSWORD;
 const DRY_RUN = process.argv.includes("--dry-run");
 const SYNC_RULES = process.argv.includes("--sync-rules");
+const SKIP_HOOKS_CHECK = process.argv.includes("--skip-hooks-check");
 
 if (!PB_URL || !EMAIL || !PASSWORD) {
   console.error("Set PB_URL, PB_SUPERUSER_EMAIL and PB_SUPERUSER_PASSWORD.");
@@ -37,23 +38,33 @@ const LOGGED_IN = '@request.auth.id != ""';
 const owns = (field) => `${LOGGED_IN} && ${field} = @request.auth.id`;
 const keepsOwner = (field) =>
   `(@request.body.${field}:isset = false || @request.body.${field} = @request.auth.id)`;
+// Public library content is readable by signed-in users only; games never
+// read the library from TV/phones (they use the server-side board snapshot).
+const LIBRARY_READ = `${LOGGED_IN} && (isPublic = true || user = @request.auth.id)`;
 const AUTHOR_RULES = {
-  listRule: "isPublic = true || (@request.auth.id != \"\" && user = @request.auth.id)",
-  viewRule: "isPublic = true || (@request.auth.id != \"\" && user = @request.auth.id)",
+  listRule: LIBRARY_READ,
+  viewRule: LIBRARY_READ,
   createRule: owns("user"),
   updateRule: `${owns("user")} && ${keepsOwner("user")}`,
   deleteRule: owns("user"),
 };
 
-// Teams: you only list your own (the setup page relies on this rule instead of
-// a client filter), but anyone can view one by id so the TV board and phone
-// buzzers can show team names.
+// A game code locates a room but never lists anything by itself: room data is
+// only returned to callers that send the exact code in the X-Lockout-Game
+// header (REST and realtime alike), so games can't be enumerated.
+const ROOM_HEADER = '@request.headers.x_lockout_game != ""';
+const IN_ROOM = `(${ROOM_HEADER} && uniqueID = @request.headers.x_lockout_game)`;
+const GAME_IN_ROOM = `(${ROOM_HEADER} && game.uniqueID = @request.headers.x_lockout_game)`;
+
+// Teams: owners see their own (the setup page relies on this rule instead of
+// a client filter); everyone in a room sees that room's teams.
+const TEAM_ROOM_READ = `(${owns("user")}) || (${ROOM_HEADER} && games_via_teams.uniqueID ?= @request.headers.x_lockout_game)`;
 const TEAM_RULES = {
   ...AUTHOR_RULES,
   // The auth check matters: guests have an empty auth id, which would match
   // teams saved without an owner.
-  listRule: owns("user"),
-  viewRule: "",
+  listRule: TEAM_ROOM_READ,
+  viewRule: TEAM_ROOM_READ,
 };
 
 // Co-host header check: codes live in `game_cohosts` (readable only by the
@@ -63,15 +74,17 @@ const COHOST_HEADER = '@request.headers.x_cohost_code != ""';
 const COHOST_FOR_GAME_ID = `(host != "" && ${COHOST_HEADER} && game_cohosts_via_game.code ?= @request.headers.x_cohost_code)`;
 const COHOST_FOR_GAME_REF = `(game.host != "" && ${COHOST_HEADER} && game.game_cohosts_via_game.code ?= @request.headers.x_cohost_code)`;
 
+const GAME_READ = `${IN_ROOM} || (${owns("host")})`;
 const GAME_INITIAL_RULES = {
-  listRule: "",
-  viewRule: "",
+  listRule: GAME_READ,
+  viewRule: GAME_READ,
   createRule: owns("host"),
   updateRule: `${owns("host")} && ${keepsOwner("host")}`,
   deleteRule: owns("host"),
 };
 
-// Games: anyone can read (the TV board and phones aren't logged in). Only the
+// Games: readable in the room (see IN_ROOM) and by the host; server hooks
+// redact host-only fields for everyone else. Only the
 // game's host (or a co-host presenting a valid secret code via header) can
 // update it, and only the host can delete it or hold ownership. Guests can't
 // write to a game at all; phones buzz by creating a `buzzes` record.
@@ -99,36 +112,38 @@ const HISTORY_RULES = {
   deleteRule: owns("host"),
 };
 
-// Buzzes: one record per team per buzz round. Anyone can create one, but
-// only while the game's buzzers are open, only for the game's current round,
-// and only for a team that is in that game. The server sets `created`, which
-// decides the order. Nobody but a superuser can change or delete a buzz.
+// Buzzes: one record per team per buzz round, created only by the server
+// (POST /api/lockout/buzz) for a signed-in team session after checking the
+// game state. The server sets `created`, which decides the order. Readable
+// in the room; nobody but a superuser can change or delete a buzz.
 const BUZZ_RULES = {
-  listRule: "",
-  viewRule: "",
-  createRule:
-    "game.paused = false && game.gameOver = false && game.buzzerUnlocked = true && round = game.buzzRound && game.teams.id ?= team",
+  listRule: `${GAME_IN_ROOM} || (${GAME_HOST_ONLY})`,
+  viewRule: `${GAME_IN_ROOM} || (${GAME_HOST_ONLY})`,
+  createRule: null,
   updateRule: null,
   deleteRule: null,
 };
 
-// All In wagers: phones (guests) place one wager per team while the game is
-// in its wager phase. Only the host/co-host can see them until the reveal starts.
+// All In wagers: placed by the server (POST /api/lockout/wager) for a team
+// session during the wager phase. Only the host/co-host can see them until
+// the reveal; a server hook hides each amount until that team is revealed.
+const WAGER_READ = `(${GAME_HOST_ONLY}) || ${COHOST_FOR_GAME_REF} || (${GAME_IN_ROOM} && (game.allInPhase = "reveal" || game.allInPhase = "done"))`;
 const WAGER_RULES = {
-  listRule: `(${GAME_HOST_ONLY}) || game.allInPhase = "reveal" || game.allInPhase = "done" || ${COHOST_FOR_GAME_REF}`,
-  viewRule: `(${GAME_HOST_ONLY}) || game.allInPhase = "reveal" || game.allInPhase = "done" || ${COHOST_FOR_GAME_REF}`,
-  createRule: 'game.paused = false && game.gameOver = false && game.allInPhase = "wager" && game.teams.id ?= team && amount >= 0',
+  listRule: WAGER_READ,
+  viewRule: WAGER_READ,
+  createRule: null,
   updateRule: null,
   deleteRule: null,
 };
 
-// Submitted answers (MC / typed / estimation): hidden from other players until
-// the host reveals the answer, and only accepted for the active question/round.
+// Submitted answers (MC / typed / estimation): created by the server
+// (POST /api/lockout/answer) for the active question/round only; hidden from
+// other players until the host reveals the answer.
+const ANSWER_READ = `(${GAME_HOST_ONLY}) || ${COHOST_FOR_GAME_REF} || (${GAME_IN_ROOM} && game.showAnswer = true)`;
 const ANSWER_RULES = {
-  listRule: `(${GAME_HOST_ONLY}) || game.showAnswer = true || ${COHOST_FOR_GAME_REF}`,
-  viewRule: `(${GAME_HOST_ONLY}) || game.showAnswer = true || ${COHOST_FOR_GAME_REF}`,
-  createRule:
-    "game.paused = false && game.gameOver = false && game.teams.id ?= team && question = game.currentActiveQuestion && round = game.buzzRound && game.showAnswer = false && value != ''",
+  listRule: ANSWER_READ,
+  viewRule: ANSWER_READ,
+  createRule: null,
   updateRule: null,
   deleteRule: null,
 };
@@ -137,10 +152,15 @@ const TEAM_REG_RULES = {
   // Registration includes personal names; the phone only needs to submit.
   listRule: `(${GAME_HOST_ONLY}) || ${COHOST_FOR_GAME_REF}`,
   viewRule: `(${GAME_HOST_ONLY}) || ${COHOST_FOR_GAME_REF}`,
-  createRule: "game.paused = false && game.gameOver = false && game.settings.allowSelfRegistration = true && name != '' && status = 'pending'",
-  updateRule: `${GAME_HOST_ONLY} && @request.body.game:isset = false`,
+  // Phones register through POST /api/lockout/registrations, and the host
+  // approves/rejects through the server routes (which create the team).
+  createRule: null,
+  updateRule: null,
   deleteRule: GAME_HOST_ONLY,
 };
+
+// Server-only collections: no API access except superusers and hooks.
+const SERVER_ONLY = { listRule: null, viewRule: null, createRule: null, updateRule: null, deleteRule: null };
 
 const timestamps = [
   { name: "created", type: "autodate", onCreate: true, onUpdate: false },
@@ -182,6 +202,9 @@ const COLLECTIONS = [
   {
     name: "teams",
     rules: TEAM_RULES,
+    // The room rule refers to `games`, which is created later.
+    initialRules: { ...TEAM_RULES, listRule: owns("user"), viewRule: owns("user") },
+    deferredRules: true,
     fields: [
       { name: "name", type: "text", required: true },
       relation("user", "users", { single: true, required: true }),
@@ -292,6 +315,12 @@ const COLLECTIONS = [
       { name: "timerEndsAt", type: "text" },
       { name: "timerType", type: "text" },
       { name: "timerPausedRemaining", type: "number" },
+      // Server-managed (pb_hooks): public board layout (no answers), what
+      // players may see of the active question, and a revision for
+      // optimistic concurrency between host and co-hosts.
+      { name: "publicBoard", type: "json", maxSize: 0 },
+      { name: "reveal", type: "json", maxSize: 0 },
+      { name: "rev", type: "number", onlyInt: true },
     ],
     indexes: [
       "CREATE UNIQUE INDEX `idx_games_unique_id` ON `games` (`uniqueID`)",
@@ -356,6 +385,48 @@ const COLLECTIONS = [
       { name: "emoji", type: "text" },
       { name: "members", type: "json", maxSize: 0 },
       { name: "status", type: "select", maxSelect: 1, values: ["pending", "approved", "rejected"], required: true },
+      // Server-managed: hash of the phone's secret, the team created on
+      // approval, and whether the phone has collected its session.
+      { name: "secretHash", type: "text", hidden: true },
+      relation("team", "teams", { single: true }),
+      { name: "claimed", type: "bool" },
+    ],
+  },
+  {
+    // Full board snapshot with answers, taken when the game starts. Server only.
+    name: "game_boards",
+    rules: SERVER_ONLY,
+    fields: [
+      relation("game", "games", { single: true, required: true, cascade: true }),
+      { name: "categories", type: "json", maxSize: 0 },
+      { name: "questions", type: "json", maxSize: 0 },
+    ],
+    indexes: ["CREATE UNIQUE INDEX `idx_game_boards_game` ON `game_boards` (`game`)"],
+  },
+  {
+    // Per-team join PINs. Server only; the host reads them through a route.
+    name: "game_secrets",
+    rules: SERVER_ONLY,
+    fields: [
+      relation("game", "games", { single: true, required: true, cascade: true }),
+      { name: "teamPins", type: "json", maxSize: 0 },
+    ],
+    indexes: ["CREATE UNIQUE INDEX `idx_game_secrets_game` ON `game_secrets` (`game`)"],
+  },
+  {
+    // Team sessions handed to phones. Only a hash of each token is stored.
+    name: "team_sessions",
+    rules: SERVER_ONLY,
+    fields: [
+      relation("game", "games", { single: true, required: true, cascade: true }),
+      relation("team", "teams", { single: true, required: true, cascade: true }),
+      { name: "tokenHash", type: "text", required: true, hidden: true },
+      { name: "revoked", type: "bool" },
+      { name: "lastSeen", type: "text" },
+    ],
+    indexes: [
+      "CREATE UNIQUE INDEX `idx_team_sessions_token` ON `team_sessions` (`tokenHash`)",
+      "CREATE INDEX `idx_team_sessions_game` ON `team_sessions` (`game`, `team`)",
     ],
   },
   {
@@ -532,10 +603,97 @@ async function backfillGameHosts() {
   }
 }
 
+// Moves co-host codes from the old world-readable `games.cohostCode` field into
+// the host-only `game_cohosts` collection, then blanks the old field.
+async function migrateLegacyCohostCodes() {
+  const games = await findCollection("games");
+  if (!games || !games.fields.some((f) => f.name === "cohostCode")) return;
+  const legacy = await pb.collection("games").getFullList({ filter: 'cohostCode != ""', fields: "id,uniqueID,cohostCode" });
+  if (!legacy.length) return;
+  console.log(`~ games: move ${legacy.length} legacy co-host code(s) to game_cohosts and clear games.cohostCode`);
+  if (DRY_RUN) return;
+  for (const g of legacy) {
+    const existing = await pb
+      .collection("game_cohosts")
+      .getFirstListItem(pb.filter("game = {:game}", { game: g.id }))
+      .catch(() => null);
+    if (!existing) await pb.collection("game_cohosts").create({ game: g.id, code: g.cohostCode });
+    await pb.collection("games").update(g.id, { cohostCode: "" });
+  }
+}
+
+// Games created before the server hooks have no board snapshot yet. Saving
+// them once lets the hooks build it (from the template, keeping question ids
+// so in-progress state still matches) and fill in publicBoard/reveal.
+async function backfillBoardSnapshots(hooksReady) {
+  const games = await findCollection("games");
+  if (!games || !games.fields.some((f) => f.name === "publicBoard")) return;
+  const all = await pb.collection("games").getFullList({ fields: "id,uniqueID,publicBoard" });
+  const missing = all.filter((g) => !g.publicBoard);
+  if (!missing.length) return;
+  if (!hooksReady) {
+    console.warn(`! games: ${missing.length} game(s) need a board snapshot; re-run after deploying pb_hooks`);
+    return;
+  }
+  console.log(`~ games: build board snapshots for ${missing.length} existing game(s)`);
+  if (DRY_RUN) return;
+  for (const g of missing) await pb.collection("games").update(g.id, {});
+}
+
+// Server-side rate limits (PocketBase's built-in per-IP limiter). Existing
+// rules with other labels are kept; ours are added or updated.
+const RATE_LIMITS = [
+  { label: "POST /api/lockout/join", audience: "", duration: 60, maxRequests: 30 },
+  { label: "POST /api/lockout/registrations", audience: "", duration: 60, maxRequests: 10 },
+  { label: "/api/lockout/", audience: "", duration: 10, maxRequests: 400 },
+  { label: "*:auth", audience: "", duration: 3, maxRequests: 5 },
+  { label: "*:create", audience: "", duration: 5, maxRequests: 30 },
+  { label: "/api/batch", audience: "", duration: 1, maxRequests: 3 },
+  // A venue's phones often share one public IP, so the general limit is generous.
+  { label: "/api/", audience: "", duration: 10, maxRequests: 600 },
+];
+
+async function syncRateLimits(settings) {
+  const current = settings.rateLimits || { enabled: false, rules: [] };
+  const rules = [...(current.rules || [])];
+  const changes = [];
+  for (const want of RATE_LIMITS) {
+    const i = rules.findIndex((r) => r.label === want.label && (r.audience || "") === want.audience);
+    if (i === -1) {
+      rules.push(want);
+      changes.push(`add ${want.audience || "all"} ${want.label}`);
+    } else if (rules[i].duration !== want.duration || rules[i].maxRequests !== want.maxRequests) {
+      rules[i] = want;
+      changes.push(`update ${want.audience || "all"} ${want.label}`);
+    }
+  }
+  if (!current.enabled) changes.push("enable rate limiting");
+  if (!changes.length) return;
+  console.log(`~ rate limits: ${changes.join("; ")}`);
+  if (!DRY_RUN) await pb.settings.update({ rateLimits: { enabled: true, rules } });
+}
+
+// The access rules above assume the Lockout server hooks (pb_hooks/) are
+// deployed: without them phones could not join or buzz at all.
+async function checkHooks() {
+  const res = await fetch(`${PB_URL.replace(/\/$/, "")}/api/lockout/session`).catch(() => null);
+  if (res && res.status === 401) {
+    console.log("Lockout server hooks detected.");
+    return true;
+  }
+  const msg = "Lockout server hooks were not detected (GET /api/lockout/session should return 401). Deploy pb_hooks/ and restart PocketBase first.";
+  if (SKIP_HOOKS_CHECK || DRY_RUN) {
+    console.warn(`! ${msg}`);
+    return false;
+  }
+  throw new Error(`${msg} (or pass --skip-hooks-check)`);
+}
+
 async function main() {
   console.log(`Connecting to ${PB_URL}${DRY_RUN ? " (dry run, nothing will be changed)" : ""}`);
   await pb.collection("_superusers").authWithPassword(EMAIL, PASSWORD);
   console.log("Authenticated as superuser.");
+  const hooksReady = await checkHooks();
 
   for (const def of COLLECTIONS) {
     await upsert(def);
@@ -545,6 +703,8 @@ async function main() {
   }
 
   await backfillGameHosts();
+  await migrateLegacyCohostCodes();
+  await backfillBoardSnapshots(hooksReady);
 
   // The bulk-question form uses the batch API, which is off by default.
   const settings = await pb.settings.getAll();
@@ -554,6 +714,7 @@ async function main() {
       await pb.settings.update({ batch: { ...settings.batch, enabled: true, maxRequests: settings.batch?.maxRequests || 50 } });
     }
   }
+  await syncRateLimits(settings);
 
   console.log("Done.");
 }

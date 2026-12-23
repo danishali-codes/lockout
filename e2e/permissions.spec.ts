@@ -1,6 +1,9 @@
 import { test, expect } from "@playwright/test";
 import PocketBase from "pocketbase";
-import { HOST_EMAIL, HOST_PASSWORD, PB_URL, TEAMS, adminPb, createGameViaApi, expectRejected, guestPb, makeUser, userPb } from "./helpers";
+import {
+  HOST_EMAIL, HOST_PASSWORD, TEAMS, adminPb, createGameViaApi, expectRejected, guestPb, joinTeam, lockoutApi, makeUser, roomPb,
+  teamAction, userPb,
+} from "./helpers";
 
 // A second, ordinary account trying to touch the seeded host's things.
 test.describe("a second user can't change the first user's content", () => {
@@ -37,7 +40,8 @@ test.describe("a second user can't change the first user's content", () => {
     const category = await host.collection("question_categories").getOne(template.categories[0]);
     const team = (await host.collection("teams").getFullList())[0];
 
-    // Public content is readable, but not writable.
+    // Public content is readable by signed-in users, but not writable.
+    await host.collection("game_templates").update(template.id, { isPublic: true });
     expect((await other.collection("game_templates").getOne(template.id)).id).toBe(template.id);
     for (const [col, id, patch] of [
       ["game_templates", template.id, { title: "Hacked" }],
@@ -77,13 +81,15 @@ test("nobody can make themselves a superuser through the old isSuperuser flag", 
   expect(users.map((u) => u.id)).toEqual([other.authStore.record!.id]);
 });
 
-test("guests can still read what the board and phones need", async () => {
+test("guests in the room can read what the board and phones need", async () => {
   const host = await userPb(HOST_EMAIL, HOST_PASSWORD);
   const game = await createGameViaApi(host, TEAMS.slice(0, 2));
-  const guest = new PocketBase(PB_URL);
+  const guest = roomPb(game.uniqueID);
   const g = await guest.collection("games").getFirstListItem(`uniqueID = "${game.uniqueID}"`);
   expect(g.id).toBe(game.id);
   expect((await guest.collection("teams").getOne(game.teams[0])).name).toMatch(/^Team /);
+  // Without the code, nothing.
+  await expectRejected(guestPb().collection("teams").getOne(game.teams[0]));
 });
 
 test("co-host codes stay secret from guests/other users and grant scoped game updates only", async () => {
@@ -124,53 +130,57 @@ test("co-host codes stay secret from guests/other users and grant scoped game up
 
 test("answers stay hidden from guests until reveal and require an active question", async () => {
   const host = await userPb(HOST_EMAIL, HOST_PASSWORD);
-  const guest = guestPb();
+  const guest = roomPb("");
   const game = await createGameViaApi(host, TEAMS.slice(0, 2));
-  const tpl = await host.collection("game_templates").getOne(game.template);
-  const qId = tpl.questions[0];
+  const room = roomPb(game.uniqueID);
+  const board = await lockoutApi(`/games/${game.uniqueID}/board`, { auth: host });
+  const tile = board.body.questions[0][0];
+  const snap = await (await adminPb()).collection("game_boards").getFirstListItem(`game = "${game.id}"`);
+  snap.questions[0][0] = { ...tile, questionType: "typed" };
+  await (await adminPb()).collection("game_boards").update(snap.id, { questions: snap.questions });
+  const token = await joinTeam(host, game.uniqueID, game.teams[0]);
 
   // Cannot submit an answer before a question is open.
-  await expectRejected(
-    guest.collection("answers").create({ game: game.id, question: qId, round: 0, team: game.teams[0], value: "Too early" })
-  );
+  expect((await teamAction(token, "answer", { question: tile.id, round: 0, value: "Too early" })).status).toBe(409);
 
-  // Once the question is active, a team can submit, and other guests cannot read it until showAnswer = true.
-  await host.collection("games").update(game.id, { currentActiveQuestion: qId, buzzRound: 1, showAnswer: false });
-  await guest.collection("answers").create({ game: game.id, question: qId, round: 1, team: game.teams[0], value: "42" });
+  // Once the question is active, a team can submit, and others cannot read it until showAnswer = true.
+  await host.collection("games").update(game.id, { currentActiveQuestion: tile.id, buzzRound: 1, showAnswer: false });
+  expect((await teamAction(token, "answer", { question: tile.id, round: 1, value: "42" })).status).toBe(200);
 
+  expect(await room.collection("answers").getFullList({ filter: `game = "${game.id}"` })).toHaveLength(0);
   expect(await guest.collection("answers").getFullList({ filter: `game = "${game.id}"` })).toHaveLength(0);
   expect(await host.collection("answers").getFullList({ filter: `game = "${game.id}"` })).toHaveLength(1);
 
   await host.collection("games").update(game.id, { showAnswer: true });
-  expect(await guest.collection("answers").getFullList({ filter: `game = "${game.id}"` })).toHaveLength(1);
+  expect(await room.collection("answers").getFullList({ filter: `game = "${game.id}"` })).toHaveLength(1);
+  expect(await guestPb().collection("answers").getFullList({ filter: `game = "${game.id}"` })).toHaveLength(0);
 
   await host.collection("games").delete(game.id);
 });
 
-test("guest actions are refused during pause or after game over", async () => {
+test("player actions are refused during pause or after game over", async () => {
   const host = await userPb(HOST_EMAIL, HOST_PASSWORD);
-  const guest = guestPb();
   const game = await createGameViaApi(host, TEAMS.slice(0, 2));
   try {
-    const tpl = await host.collection("game_templates").getOne(game.template);
-    const question = tpl.questions[0];
-    const team = game.teams[0];
+    const tile = (await lockoutApi(`/games/${game.uniqueID}/board`, { auth: host })).body.questions[0][0];
+    const token = await joinTeam(host, game.uniqueID, game.teams[0]);
     await host.collection("games").update(game.id, {
-      currentActiveQuestion: question, buzzRound: 1, buzzerUnlocked: true, showAnswer: false,
+      currentActiveQuestion: tile.id, buzzRound: 1, buzzerUnlocked: true, showAnswer: false,
       allInPhase: "wager", settings: { allowSelfRegistration: true },
     });
     const actions = [
-      () => guest.collection("buzzes").create({ game: game.id, team, round: 1 }),
-      () => guest.collection("answers").create({ game: game.id, team, round: 1, question, value: "42" }),
-      () => guest.collection("wagers").create({ game: game.id, team, amount: 1 }),
-      () => guest.collection("team_registrations").create({ game: game.id, name: "New Team", status: "pending" }),
+      () => teamAction(token, "buzz", { round: 1 }),
+      () => teamAction(token, "wager", { amount: 0 }),
+      () => lockoutApi("/registrations", { method: "POST", body: { code: game.uniqueID, name: "New Team" } }),
     ];
     await host.collection("games").update(game.id, { paused: true });
-    for (const action of actions) await expectRejected(action());
-    await host.collection("games").update(game.id, { paused: false, gameOver: true });
-    for (const action of actions) await expectRejected(action());
-    await host.collection("games").update(game.id, { gameOver: false });
-    for (const action of actions) expect((await action()).id).toBeTruthy();
+    for (const action of actions) expect((await action()).status).toBe(409);
+    await host.collection("games").update(game.id, { paused: false });
+    for (const action of actions) expect((await action()).status).toBe(200);
+    await host.collection("games").update(game.id, { gameOver: true });
+    // Game over also ends team sessions.
+    expect((await actions[0]()).status).toBe(401);
+    expect((await actions[2]()).status).toBe(409);
   } finally {
     await host.collection("games").delete(game.id);
   }
@@ -178,15 +188,15 @@ test("guest actions are refused during pause or after game over", async () => {
 
 test("phone team registration requires the host to enable it", async () => {
   const host = await userPb(HOST_EMAIL, HOST_PASSWORD);
-  const guest = guestPb();
   const game = await createGameViaApi(host, TEAMS.slice(0, 2));
   try {
-    const request = { game: game.id, name: "New Team", status: "pending" };
-    await expectRejected(guest.collection("team_registrations").create(request));
+    const request = () => lockoutApi("/registrations", { method: "POST", body: { code: game.uniqueID, name: "New Team" } });
+    expect((await request()).status).toBe(403);
+    await expectRejected(guestPb().collection("team_registrations").create({ game: game.id, name: "New Team", status: "pending" }));
     await host.collection("games").update(game.id, { settings: { allowSelfRegistration: false } });
-    await expectRejected(guest.collection("team_registrations").create(request));
+    expect((await request()).status).toBe(403);
     await host.collection("games").update(game.id, { settings: { allowSelfRegistration: true } });
-    expect((await guest.collection("team_registrations").create(request)).id).toBeTruthy();
+    expect((await request()).status).toBe(200);
   } finally {
     await host.collection("games").delete(game.id);
   }
@@ -195,7 +205,7 @@ test("phone team registration requires the host to enable it", async () => {
 test("legacy host-less games do not grant anonymous co-host privileges", async () => {
   const admin = await adminPb();
   const guest = guestPb();
-  const orphan = await admin.collection("games").create({ uniqueID: "ORPHAN-AUTH-" + Date.now() });
+  const orphan = await admin.collection("games").create({ uniqueID: "ORPHAN" + Date.now().toString(36).toUpperCase() });
   try {
     await expectRejected(guest.collection("game_cohosts").create({ game: orphan.id, code: "UNAUTHORIZED" }));
     const cohost = await admin.collection("game_cohosts").create({ game: orphan.id, code: "ORPHANSECRET" });
@@ -212,7 +222,7 @@ test("a host cannot move a co-host record to someone else's game", async () => {
   const host = await userPb(HOST_EMAIL, HOST_PASSWORD);
   const other = await makeUser("cohost-destination@lockout.test");
   const mine = await createGameViaApi(host, TEAMS.slice(0, 2));
-  const theirs = await other.collection("games").create({ uniqueID: "DEST-" + Date.now(), host: other.authStore.record!.id });
+  const theirs = await other.collection("games").create({ uniqueID: "DEST" + Date.now().toString(36).toUpperCase(), host: other.authStore.record!.id });
   try {
     const cohost = await host.collection("game_cohosts").create({ game: mine.id, code: "MYSECRET" });
     await expectRejected(host.collection("game_cohosts").update(cohost.id, { game: theirs.id }));
@@ -235,7 +245,7 @@ test("registration requests are private to the correct host and co-host", async 
   try {
     await host.collection("games").update(game.id, { settings: { allowSelfRegistration: true } });
     await host.collection("game_cohosts").create({ game: game.id, code: "REGSECRET" });
-    await guest.collection("team_registrations").create({ game: game.id, name: "Private Team", members: ["Private Member"], status: "pending" });
+    expect((await lockoutApi("/registrations", { method: "POST", body: { code: game.uniqueID, name: "Private Team", members: ["Private Member"] } })).status).toBe(200);
     const filter = host.filter("game = {:game}", { game: game.id });
     const own = await host.collection("team_registrations").getFullList({ filter });
     expect(own).toHaveLength(1);

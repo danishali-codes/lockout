@@ -3,13 +3,13 @@ import type {
   BoardQuestion,
   GameRecord,
   GameTeam,
-  GameTemplateRecord,
   QuestionCategoryRecord,
   QuestionRecord,
   TeamRecord,
 } from "./pbTypes";
 import { normalizeSettings, scoreOf } from "./scoring";
 import { resolveQuestionMedia } from "./media";
+import { fetchHostBoard } from "./lockoutApi";
 
 export type LoadedGameState =
   | { notFound: true }
@@ -76,51 +76,101 @@ function orderByIds<T extends { id: string }>(ids: string[], records: T[]): T[] 
   return ids.map((id) => byId.get(id)).filter((r): r is T => Boolean(r));
 }
 
+/** A board tile as stored by the server (host view includes question/answer). */
+type ServerTile = {
+  id: string;
+  value: number;
+  question?: string;
+  answer?: string;
+  mediaRef?: string;
+  mediaUrl?: string;
+  mediaType?: BoardQuestion["mediaType"];
+  questionType?: BoardQuestion["questionType"];
+  options?: string[];
+};
+
+/** Turns a server media reference ("collection/record/file") into a URL. */
+export function mediaRefUrl(pb: PocketBase | null | undefined, ref: string): string {
+  const base = (pb?.baseURL ?? "").replace(/\/$/, "");
+  return `${base}/api/files/${ref.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+export function tileToQuestion(pb: PocketBase | null | undefined, t: ServerTile): BoardQuestion {
+  const mediaUrl = t.mediaRef ? mediaRefUrl(pb, t.mediaRef) : t.mediaUrl;
+  return {
+    id: t.id,
+    question: t.question ?? "",
+    answer: t.answer ?? "",
+    value: Number(t.value) || 0,
+    ...(mediaUrl ? { mediaUrl, mediaType: t.mediaType ?? "image" } : {}),
+    ...(t.questionType ? { questionType: t.questionType } : {}),
+    ...(t.options?.length ? { options: t.options } : {}),
+  };
+}
+
+/** The board layout everyone may see: categories, values and tile ids, no text. */
+export function boardFromPublic(publicBoard: GameRecord["publicBoard"]): { categories: string[]; questions: BoardQuestion[][] } {
+  if (!publicBoard) return { categories: [], questions: [] };
+  return {
+    categories: publicBoard.categories ?? [],
+    questions: (publicBoard.tiles ?? []).map((col) => col.map((t) => ({ id: t.id, value: t.value, question: "", answer: "" }))),
+  };
+}
+
+/**
+ * The active question as this screen may show it: from the server's `reveal`
+ * projection (prompt once shown, answer only after the host reveals it), with
+ * the round-scaled value from the board.
+ */
+export function activeFromReveal(
+  pb: PocketBase | null | undefined,
+  game: Pick<GameRecord, "currentActiveQuestion" | "reveal"> | null | undefined,
+  board: BoardQuestion[][]
+): BoardQuestion | null {
+  const id = game?.currentActiveQuestion;
+  if (!id) return null;
+  const tile = board.flat().find((q) => q.id === id);
+  const r = game?.reveal && game.reveal.id === id ? game.reveal : null;
+  if (!r) return tile ?? null;
+  return tileToQuestion(pb, { ...r, id, value: tile?.value ?? r.value ?? 0 });
+}
+
 export async function loadGameState(
   pb: PocketBase,
-  uniqueID: string | undefined
+  uniqueID: string | undefined,
+  opts: { admin?: boolean } = {}
 ): Promise<LoadedGameState> {
   if (!uniqueID) return { notFound: true };
+  const code = uniqueID.toUpperCase();
 
+  // The room header is what lets the server return this game (and its teams).
+  const headers = { "x-lockout-game": code };
   const gameList = await pb.collection("games").getFullList<GameRecord>({
-    filter: pb.filter("uniqueID = {:uniqueID}", { uniqueID }),
-    expand: "template,teams",
+    filter: pb.filter("uniqueID = {:code}", { code }),
+    expand: "teams",
+    headers,
   });
   if (gameList.length === 0) return { notFound: true };
-
   const game = gameList[0];
-  const template =
-    game.expand?.template ??
-    (await pb.collection("game_templates").getOne<GameTemplateRecord>(game.template));
 
-  const categoryIds = template.categories ?? [];
-  const questionIds = template.questions ?? [];
+  let board: { categories: string[]; questions: BoardQuestion[][] };
+  if (opts.admin) {
+    const full = await fetchHostBoard(pb, code);
+    board = { categories: full.categories, questions: full.questions.map((col) => col.map((t) => tileToQuestion(pb, t))) };
+  } else {
+    board = boardFromPublic(game.publicBoard);
+  }
+
   const teamIds = game.teams ?? [];
-
-  const [fetchedCategories, allQuestions, fetchedTeams] = await Promise.all([
-    categoryIds.length > 0
-      ? pb.collection("question_categories").getFullList<QuestionCategoryRecord>({
-          filter: categoryIds.map((id) => pb.filter("id = {:id}", { id })).join(" || "),
-        })
-      : Promise.resolve([] as QuestionCategoryRecord[]),
-    questionIds.length > 0
-      ? pb.collection("questions").getFullList<QuestionRecord>({
-          filter: questionIds.map((id) => pb.filter("id = {:id}", { id })).join(" || "),
-        })
-      : Promise.resolve([] as QuestionRecord[]),
-    game.expand?.teams
-      ? Promise.resolve(game.expand.teams)
-      : teamIds.length > 0
-      ? pb.collection("teams").getFullList<TeamRecord>({
-          filter: teamIds.map((id) => pb.filter("id = {:id}", { id })).join(" || "),
-        })
-      : Promise.resolve([] as TeamRecord[]),
-  ]);
-
-  const categoryRecords = orderByIds(categoryIds, fetchedCategories);
+  const fetchedTeams = game.expand?.teams
+    ? game.expand.teams
+    : teamIds.length > 0
+    ? await pb.collection("teams").getFullList<TeamRecord>({
+        filter: teamIds.map((id) => pb.filter("id = {:id}", { id })).join(" || "),
+        headers,
+      })
+    : [];
   const teamRecords = orderByIds(teamIds, fetchedTeams);
-
-  const { categories, questions } = buildBoardFromRecords(categoryRecords, allQuestions, game.settings, pb);
   const teams: GameTeam[] = teamRecords.map((t) => ({
     id: t.id,
     name: t.name,
@@ -130,11 +180,5 @@ export async function loadGameState(
     ...(Array.isArray(t.members) && t.members.length > 0 ? { members: t.members } : {}),
   }));
 
-  return {
-    notFound: false,
-    game,
-    categories,
-    questions,
-    teams,
-  };
+  return { notFound: false, game, categories: board.categories, questions: board.questions, teams };
 }

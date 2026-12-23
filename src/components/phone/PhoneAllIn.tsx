@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import pb from "@/pb";
 import { allInMaxWager, clampWager, scoreOf, standings, type TeamScore } from "@/lib/scoring";
 import type { GameRecord } from "@/lib/pbTypes";
+import { errorCode, errorMessage, sendWager } from "@/lib/lockoutApi";
 
 const wagerKey = (gameId: string, teamId: string) => `lockout-wager-${gameId}-${teamId}`;
 
@@ -19,14 +20,19 @@ function savedWager(gameId: string, teamId: string): number | null {
 type Props = {
   game: GameRecord;
   teamId: string;
+  /** Team session token: the server checks it, the phase and the cap. */
+  token: string;
   teams: { id: string; name: string }[];
+  onSessionError?: (err: unknown) => boolean;
 };
 
 /** Phone screen for All In (wager entry) and the end of the game. */
-export default function PhoneAllIn({ game, teamId, teams }: Props) {
+export default function PhoneAllIn({ game, teamId, token, teams, onSessionError }: Props) {
   const scores: TeamScore[] = game.teamScores || [];
   const myScore = scoreOf(scores, teamId);
-  const topValue = Math.max(0, ...(game.values ?? [0]));
+  const boardValues = (game.publicBoard?.tiles ?? []).flat().map((t) => t.value);
+  const roundFactor = game.settings?.gameMode === "rounds" && (game.round ?? 1) >= 2 ? 2 : 1;
+  const topValue = Math.max(0, ...(boardValues.length ? boardValues : game.values ?? [0])) * roundFactor;
   const max = allInMaxWager(myScore, game.settings, topValue);
   const [amount, setAmount] = useState("");
   const [locked, setLocked] = useState<number | null>(() => savedWager(game.id, teamId));
@@ -38,14 +44,17 @@ export default function PhoneAllIn({ game, teamId, teams }: Props) {
     setSending(true);
     setError(null);
     try {
-      await pb.collection("wagers").create({ game: game.id, team: teamId, amount: wager });
+      await sendWager(pb, token, wager);
       setLocked(wager);
       try { localStorage.setItem(wagerKey(game.id, teamId), String(wager)); } catch { /* storage unavailable */ }
       if (navigator.vibrate) navigator.vibrate(100);
-    } catch (err: any) {
-      // A unique-index 400 means this team already locked one in (maybe from another phone).
-      setError(game.allInPhase === "wager" ? "Your team's wager is already in, or wagers just closed." : "Wagers are closed.");
-      console.warn("Wager not accepted:", err?.status);
+    } catch (err: unknown) {
+      if (onSessionError?.(err)) return;
+      setError(
+        errorCode(err) === "already_wagered"
+          ? "Your team's wager is already in (from another phone)."
+          : errorMessage(err, "Could not send your wager. Try again.")
+      );
     } finally {
       setSending(false);
     }

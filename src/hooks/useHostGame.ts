@@ -13,18 +13,28 @@ import { buildStandings } from "@/lib/historyStats";
 import { lowestScoringTeam, roundMultiplier, scaleQuestions } from "@/lib/gameModes";
 import type { AllInState, BoardQuestion, GameRecord, GameTeam, TeamRecord, TeamRegistrationRecord } from "@/lib/pbTypes";
 import {
-  allInMaxWager,
+  changeScoresOnServer,
+  decideRegistration,
+  editBoardQuestion,
+  errorMessage,
+  errorStatus,
+  fetchTeamPins,
+  rotateTeamPin,
+} from "@/lib/lockoutApi";
+import { setRoom } from "@/lib/room";
+import {
+  allInRevealDelta,
   applyDelta,
-  clampWager,
   normalizeSettings,
-  pushHistory,
-  restoreSnapshot,
   revealOrder,
   scoreOf,
   wrongDelta,
-  type ScoreSnapshot,
   type TeamScore,
 } from "@/lib/scoring";
+
+type GamePatch = Record<string, unknown>;
+/** A patch, or a function that builds it from the latest game (for list edits that must not lose a concurrent change). */
+type PatchInput = GamePatch | ((g: GameRecord) => GamePatch | null);
 
 export type SelectedTile = {
   row: number;
@@ -34,7 +44,18 @@ export type SelectedTile = {
 };
 
 export function useHostGame(uniqueID: string | undefined, cohostCode?: string | null) {
-  const [game, setGame] = useState<GameRecord | null>(null);
+  // Host and co-host requests carry the room code and the co-host code.
+  setRoom(uniqueID, cohostCode);
+  const [game, setGameState] = useState<GameRecord | null>(null);
+  // Latest game as known here (state may lag a render behind).
+  const gameRef = useRef<GameRecord | null>(null);
+  const setGame = (g: GameRecord) => {
+    // Ignore an older copy arriving after a newer one (realtime vs response).
+    if (gameRef.current && gameRef.current.id === g.id && (g.rev ?? 0) < (gameRef.current.rev ?? 0)) return;
+    gameRef.current = g;
+    setGameState(g);
+  };
+  const [teamPins, setTeamPins] = useState<Record<string, string>>({});
   const [notFound, setNotFound] = useState(false);
   const [categories, setCategories] = useState<string[]>([]);
   const [questions, setQuestions] = useState<BoardQuestion[][]>([]);
@@ -50,7 +71,6 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
   const [scorePending, setScorePending] = useState(false);
   const scoreInFlightRef = useRef(false);
 
-  const cohostHeaders = cohostCode ? { "x-cohost-code": cohostCode } : undefined;
   const { connected, reloadKey } = useLiveConnection();
   const rawBuzzQueue = useBuzzes(game?.id, game?.buzzRound ?? 0, reloadKey);
   const settings = normalizeSettings(game?.settings);
@@ -69,7 +89,7 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
     const fetchGame = async () => {
       try {
         setNotFound(false);
-        const result = await loadGameState(pb, uniqueID);
+        const result = await loadGameState(pb, uniqueID, { admin: true });
         if (result.notFound) {
           setNotFound(true);
           return;
@@ -97,12 +117,37 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
   useGameSubscription(game?.id, reloadKey, (updatedGame) => {
     setGame(updatedGame);
     setUsedQuestions(updatedGame.answeredQuestions || []);
-    setTeams((prevTeams) =>
-      prevTeams.map((t) => ({
-        ...t,
-        score: scoreOf(updatedGame.teamScores, t.id),
-      }))
-    );
+    const ids = updatedGame.teams ?? [];
+    setTeams((prevTeams) => {
+      const known = new Set(prevTeams.map((t) => t.id));
+      const missing = ids.filter((id) => !known.has(id));
+      if (missing.length) {
+        // A team approved on another screen (e.g. by a co-host): load it.
+        pb.collection("teams")
+          .getFullList<TeamRecord>({ filter: missing.map((id) => pb.filter("id = {:id}", { id })).join(" || ") })
+          .then((recs) =>
+            setTeams((cur) => {
+              const have = new Set(cur.map((t) => t.id));
+              const added = recs
+                .filter((r) => !have.has(r.id))
+                .map((r) => ({
+                  id: r.id,
+                  name: r.name,
+                  score: scoreOf(gameRef.current?.teamScores, r.id),
+                  ...(r.color ? { color: r.color } : {}),
+                  ...(r.emoji ? { emoji: r.emoji } : {}),
+                  ...(Array.isArray(r.members) && r.members.length ? { members: r.members } : {}),
+                }));
+              const order = gameRef.current?.teams ?? [];
+              return [...cur, ...added].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+            })
+          )
+          .catch(() => {});
+      }
+      return prevTeams
+        .filter((t) => ids.includes(t.id))
+        .map((t) => ({ ...t, score: scoreOf(updatedGame.teamScores, t.id) }));
+    });
   });
 
   // Keep selectedTile synchronized when another host/co-host opens or closes a question.
@@ -127,40 +172,80 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
     }
   }, [game, questions]);
 
-  const updateGame = async (patch: Record<string, unknown>) => {
-    if (!game?.id) return undefined;
+  /**
+   * Saves a change to the game. Each save sends the revision this screen last
+   * saw; if a co-host saved in between, the server answers 409 and we retry
+   * once against the fresh game (a function patch is rebuilt from it), so
+   * neither host silently overwrites the other's list edits.
+   */
+  const updateGame = async (input: PatchInput) => {
+    const current = gameRef.current;
+    if (!current?.id) return undefined;
+    setActionError(null);
+    const save = (g: GameRecord) => {
+      const patch = typeof input === "function" ? input(g) : input;
+      if (!patch) return Promise.resolve(g);
+      return pb.collection("games").update<GameRecord>(g.id, patch, {
+        headers: { "x-lockout-rev": String(g.rev ?? 0) },
+      });
+    };
     try {
-      setActionError(null);
-      const rec = await pb.collection("games").update<GameRecord>(
-        game.id,
-        patch,
-        cohostHeaders ? { headers: cohostHeaders } : undefined
-      );
+      const rec = await save(current);
       setGame(rec);
       return rec;
     } catch (err: unknown) {
-      console.error("Game update error:", err);
-      setActionError(
-        err instanceof Error ? err.message : "Failed to save game update. Please try again."
-      );
+      let failure = err;
+      if (errorStatus(err) === 409) {
+        try {
+          const fresh = await pb.collection("games").getOne<GameRecord>(current.id);
+          setGame(fresh);
+          const rec = await save(fresh);
+          setGame(rec);
+          return rec;
+        } catch (retryErr) {
+          failure = retryErr;
+        }
+      }
+      console.error("Game update error:", failure);
+      setActionError(errorMessage(failure, "Failed to save game update. Please try again."));
       return undefined;
     }
   };
 
+  /**
+   * Score changes go through the server, which adds the deltas to the latest
+   * scores in one transaction and records the undo step, so a host and a
+   * co-host scoring at the same moment never overwrite each other.
+   */
   const changeScores = async (next: TeamScore[], extra: Record<string, unknown> = {}) => {
-    if (scoreInFlightRef.current) return undefined;
+    if (scoreInFlightRef.current || !uniqueID) return undefined;
+    const deltas: Record<string, number> = {};
+    for (const s of next) {
+      const d = s.score - scoreOf(scores, s.id);
+      if (d !== 0) deltas[s.id] = d;
+    }
     scoreInFlightRef.current = true;
     setScorePending(true);
     try {
-      return await updateGame({
-        teamScores: next,
-        scoreHistory: pushHistory(game?.scoreHistory, {
-          teamScores: scores,
-          wildcard: game?.wildcard ?? null,
-          allIn: game?.allIn ?? null,
-        }),
-        ...extra,
-      });
+      setActionError(null);
+      // Scoring that advances game state (All In reveals, Wildcard results,
+      // auto-scoring an answer) must apply once: the server refuses it if
+      // another host changed the game since we last saw it.
+      const stateful = ["allIn", "wildcard", "showAnswer"].some((k) => k in extra);
+      const expectRev = stateful ? gameRef.current?.rev ?? 0 : undefined;
+      const rec = await changeScoresOnServer(pb, uniqueID, { deltas, patch: extra, expectRev });
+      setGame(rec);
+      return rec;
+    } catch (err) {
+      if (errorStatus(err) === 409) {
+        setActionError("Another host changed the game first. Check the board and try again if needed.");
+        const id = gameRef.current?.id;
+        if (id) void pb.collection("games").getOne<GameRecord>(id).then(setGame, () => {});
+        return undefined;
+      }
+      console.error("Score update error:", err);
+      setActionError(errorMessage(err, "Failed to save the score. Please try again."));
+      return undefined;
     } finally {
       scoreInFlightRef.current = false;
       setScorePending(false);
@@ -168,16 +253,15 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
   };
 
   const undoScore = async () => {
-    if (scoreInFlightRef.current) return;
-    const history: ScoreSnapshot[] = game?.scoreHistory || [];
-    if (!history.length) return;
+    if (scoreInFlightRef.current || !uniqueID) return;
+    if (!(game?.scoreHistory || []).length) return;
     scoreInFlightRef.current = true;
     setScorePending(true);
     try {
-      await updateGame({
-        ...restoreSnapshot(history[history.length - 1]),
-        scoreHistory: history.slice(0, -1),
-      });
+      setActionError(null);
+      setGame(await changeScoresOnServer(pb, uniqueID, { undo: true }));
+    } catch (err) {
+      setActionError(errorMessage(err, "Could not undo. Please try again."));
     } finally {
       scoreInFlightRef.current = false;
       setScorePending(false);
@@ -194,10 +278,9 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
   };
 
   const toggleWildcard = (questionId: string) =>
-    updateGame({
-      wildcards: wildcards.includes(questionId)
-        ? wildcards.filter((w) => w !== questionId)
-        : [...wildcards, questionId],
+    updateGame((g) => {
+      const list = g.wildcards || [];
+      return { wildcards: list.includes(questionId) ? list.filter((w) => w !== questionId) : [...list, questionId] };
     });
 
   const selectQuestion = async (
@@ -258,7 +341,10 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
     });
 
   const markAllIn = (team: string, correct: boolean) =>
-    updateGame({ allIn: { ...allIn, results: { ...(allIn.results || {}), [team]: correct } } });
+    updateGame((g) => {
+      const a = g.allIn || {};
+      return { allIn: { ...a, results: { ...(a.results || {}), [team]: correct } } };
+    });
 
   const startReveal = () =>
     updateGame({
@@ -279,9 +365,14 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
     const revealed = allIn.revealed || 0;
     const team = order[revealed];
     if (!team) return;
-    const topValue = Math.max(0, ...questions.flat().map((q) => q.value || 0));
-    const wager = clampWager(wagers[team] ?? 0, allInMaxWager(scoreOf(scores, team), settings, topValue));
-    const delta = allIn.results?.[team] ? wager : -wager;
+    const delta = allInRevealDelta(
+      wagers[team] ?? 0,
+      Boolean(allIn.results?.[team]),
+      scoreOf(scores, team),
+      settings,
+      Math.max(0, ...questions.flat().map((q) => q.value || 0)),
+      roundMultiplier(settings, game?.round)
+    );
     await changeScores(applyDelta(scores, team, delta), {
       allIn: {
         ...allIn,
@@ -340,20 +431,20 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
 
   const clearQuestion = async () => {
     if (selectedTile && game?.id) {
-      const updatedUsed = [...new Set([...usedQuestions, selectedTile.questionData.id])];
-      await updateGame({
+      const doneId = selectedTile.questionData.id;
+      await updateGame((g) => ({
         currentActiveQuestion: null,
         showAnswer: false,
         buzzerUnlocked: false,
         "buzzRound+": 1,
         passedTeams: [],
-        answeredQuestions: updatedUsed,
+        answeredQuestions: [...new Set([...(g.answeredQuestions || []), doneId])],
         hostForceShowQuestion: false,
         timerEndsAt: "",
         timerType: "",
         timerPausedRemaining: null,
         wildcard: null,
-      });
+      }));
     }
     setSelectedTile(null);
   };
@@ -393,7 +484,7 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
 
   const updateTeamScore = (teamId: string, value: number, isWrong = false) => {
     const shouldPass = isWrong && settings.stealEnabled && buzzQueue[0]?.team === teamId;
-    const extra = shouldPass ? { passedTeams: [...passedTeams, teamId] } : {};
+    const extra = shouldPass ? { passedTeams: [...new Set([...(gameRef.current?.passedTeams || []), teamId])] } : {};
     return changeScores(applyDelta(scores, teamId, value), extra);
   };
 
@@ -474,37 +565,42 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
     await changeScores(nextScores, { showAnswer: true });
   };
 
+  // The server creates the team (owned by the game's host, so co-hosts can
+  // approve too), adds it to the game and hands the phone its session.
   const approveRegistration = async (reg: TeamRegistrationRecord) => {
-    if (!game?.id) return;
-    const createdTeam = await pb.collection("teams").create<TeamRecord>({
-      name: reg.name,
-      color: reg.color ?? "",
-      emoji: reg.emoji ?? "",
-      members: reg.members ?? [],
-      user: pb.authStore.record?.id,
-      isPublic: true,
-    });
-    const nextTeamIds = [...(game.teams ?? []), createdTeam.id];
-    const nextScores = [...scores, { id: createdTeam.id, score: 0 }];
-    setTeams((prev) => [
-      ...prev,
-      {
-        id: createdTeam.id,
-        name: createdTeam.name,
-        score: 0,
-        ...(createdTeam.color ? { color: createdTeam.color } : {}),
-        ...(createdTeam.emoji ? { emoji: createdTeam.emoji } : {}),
-        ...(Array.isArray(createdTeam.members) && createdTeam.members.length > 0
-          ? { members: createdTeam.members }
-          : {}),
-      },
-    ]);
-    await updateGame({ teams: nextTeamIds, teamScores: nextScores });
-    await pb.collection("team_registrations").update(reg.id, { status: "approved" });
+    if (!uniqueID) return;
+    try {
+      setActionError(null);
+      const res = await decideRegistration(pb, uniqueID, reg.id, true);
+      if (res.team) {
+        setTeams((prev) =>
+          prev.some((t) => t.id === res.team)
+            ? prev
+            : [
+                ...prev,
+                {
+                  id: res.team!,
+                  name: reg.name,
+                  score: 0,
+                  ...(reg.color ? { color: reg.color } : {}),
+                  ...(reg.emoji ? { emoji: reg.emoji } : {}),
+                  ...(Array.isArray(reg.members) && reg.members.length > 0 ? { members: reg.members } : {}),
+                },
+              ]
+        );
+      }
+    } catch (err) {
+      setActionError(errorMessage(err, "Could not approve the team. Please try again."));
+    }
   };
 
   const rejectRegistration = async (reg: TeamRegistrationRecord) => {
-    await pb.collection("team_registrations").update(reg.id, { status: "rejected" });
+    if (!uniqueID) return;
+    try {
+      await decideRegistration(pb, uniqueID, reg.id, false);
+    } catch (err) {
+      setActionError(errorMessage(err, "Could not decline the team. Please try again."));
+    }
   };
 
   const togglePause = async () => {
@@ -520,16 +616,20 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
 
   const reopenQuestion = async (questionId: string) => {
     if (!game?.id) return;
-    const updatedUsed = usedQuestions.filter((id) => id !== questionId);
-    setUsedQuestions(updatedUsed);
-    await updateGame({ answeredQuestions: updatedUsed });
+    setUsedQuestions((prev) => prev.filter((id) => id !== questionId));
+    await updateGame((g) => ({ answeredQuestions: (g.answeredQuestions || []).filter((id) => id !== questionId) }));
   };
 
+  // Edits the game's copy of the question (what the TV and phones show), and
+  // the library question too when you own it.
   const editActiveQuestion = async (questionId: string, nextQuestion: string, nextAnswer: string) => {
-    await pb.collection("questions").update(questionId, {
-      question: nextQuestion,
-      answer: nextAnswer,
-    });
+    if (!uniqueID) return;
+    try {
+      await editBoardQuestion(pb, uniqueID, questionId, nextQuestion, nextAnswer);
+    } catch (err) {
+      setActionError(errorMessage(err, "Could not save the edit."));
+      return;
+    }
     setQuestions((prev) =>
       prev.map((col) =>
         col.map((q) => (q.id === questionId ? { ...q, question: nextQuestion, answer: nextAnswer } : q))
@@ -543,20 +643,43 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
   };
 
   const toggleLockTeam = async (teamId: string) => {
-    const locked = game?.lockedTeams ?? [];
-    const nextLocked = locked.includes(teamId)
-      ? locked.filter((id) => id !== teamId)
-      : [...locked, teamId];
-    await updateGame({ lockedTeams: nextLocked });
+    await updateGame((g) => {
+      const locked = g.lockedTeams ?? [];
+      return { lockedTeams: locked.includes(teamId) ? locked.filter((id) => id !== teamId) : [...locked, teamId] };
+    });
   };
 
+  // Removing a team also ends its phones' sessions on the server.
   const kickTeam = async (teamId: string) => {
     if (!game) return;
-    const nextTeams = (game.teams ?? []).filter((id) => id !== teamId);
-    const nextScores = scores.filter((s) => s.id !== teamId);
-    const nextLocked = (game.lockedTeams ?? []).filter((id) => id !== teamId);
     setTeams((prev) => prev.filter((t) => t.id !== teamId));
-    await updateGame({ teams: nextTeams, teamScores: nextScores, lockedTeams: nextLocked });
+    await updateGame((g) => ({
+      teams: (g.teams ?? []).filter((id) => id !== teamId),
+      teamScores: (g.teamScores ?? []).filter((s) => s.id !== teamId),
+      lockedTeams: (g.lockedTeams ?? []).filter((id) => id !== teamId),
+    }));
+  };
+
+  // Per-team join PINs (host/co-host only). Refreshed when teams change.
+  const teamKey = (game?.teams ?? []).join(",");
+  useEffect(() => {
+    if (!uniqueID || !teamKey) return;
+    let cancelled = false;
+    fetchTeamPins(pb, uniqueID)
+      .then((res) => { if (!cancelled) setTeamPins(res.pins); })
+      .catch((err) => console.warn("Could not load team PINs:", errorStatus(err)));
+    return () => { cancelled = true; };
+  }, [uniqueID, teamKey, reloadKey]);
+
+  /** New PIN for a team; phones joined with the old one are signed out. */
+  const rotatePin = async (teamId: string) => {
+    if (!uniqueID) return;
+    try {
+      const res = await rotateTeamPin(pb, uniqueID, teamId);
+      setTeamPins((prev) => ({ ...prev, [teamId]: res.pin }));
+    } catch (err) {
+      setActionError(errorMessage(err, "Could not change the team PIN."));
+    }
   };
 
   const startNextRound = async () => {
@@ -577,11 +700,13 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
 
   const eliminateLowestTeam = async () => {
     if (!game) return;
-    const id = lowestScoringTeam(game.teams ?? [], scores, game.eliminatedTeams);
-    if (!id) return;
-    await updateGame({
-      eliminatedTeams: [...(game.eliminatedTeams ?? []), id],
-      lockedTeams: [...new Set([...(game.lockedTeams ?? []), id])],
+    await updateGame((g) => {
+      const id = lowestScoringTeam(g.teams ?? [], g.teamScores ?? [], g.eliminatedTeams);
+      if (!id) return null;
+      return {
+        eliminatedTeams: [...(g.eliminatedTeams ?? []), id],
+        lockedTeams: [...new Set([...(g.lockedTeams ?? []), id])],
+      };
     });
   };
 
@@ -603,7 +728,8 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
     } catch {
       // No co-host record yet; create one below.
     }
-    const bytes = new Uint8Array(9);
+    // 16 characters from a 32-letter alphabet: 80 bits, not guessable.
+    const bytes = new Uint8Array(16);
     crypto.getRandomValues(bytes);
     const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     const code = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
@@ -676,6 +802,8 @@ export function useHostGame(uniqueID: string | undefined, cohostCode?: string | 
     editActiveQuestion,
     toggleLockTeam,
     kickTeam,
+    teamPins,
+    rotatePin,
     ensureCohostCode,
     startNextRound,
     eliminateLowestTeam,

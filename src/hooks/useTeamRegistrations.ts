@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import pb from "@/pb";
+import { roomOptions } from "@/lib/room";
 import type { TeamRegistrationRecord } from "@/lib/pbTypes";
 
 export function useTeamRegistrations(gameId: string | undefined, reloadKey = 0, cohostCode?: string | null) {
@@ -15,7 +16,6 @@ export function useTeamRegistrations(gameId: string | undefined, reloadKey = 0, 
   useEffect(() => {
     setRegistrations([]);
     if (!gameId) return;
-    const headers = cohostCode ? { "x-cohost-code": cohostCode } : undefined;
     let cancelled = false;
     let unsubscribe: (() => Promise<void>) | null = null;
 
@@ -30,7 +30,7 @@ export function useTeamRegistrations(gameId: string | undefined, reloadKey = 0, 
             upsert([e.record]);
           }
         },
-        { filter: pb.filter("game = {:game}", { game: gameId }), ...(headers ? { headers } : {}) }
+        roomOptions({ filter: pb.filter("game = {:game}", { game: gameId }) })
       );
       if (cancelled) unsubscribe().catch(() => {});
     })().catch((err) => console.error("Failed to subscribe to team_registrations:", err));
@@ -39,7 +39,6 @@ export function useTeamRegistrations(gameId: string | undefined, reloadKey = 0, 
       .getFullList<TeamRegistrationRecord>({
         filter: pb.filter("game = {:game}", { game: gameId }),
         sort: "created",
-        ...(headers ? { headers } : {}),
       })
       .then((list) => {
         if (!cancelled) upsert(list);

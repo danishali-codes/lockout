@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import pb from "@/pb";
+import { roomOptions } from "@/lib/room";
 import type { AnswerRecord } from "@/lib/pbTypes";
 
 export function useAnswers(
@@ -23,7 +24,6 @@ export function useAnswers(
     if (!gameId) return;
     let cancelled = false;
     let unsubscribe: (() => Promise<void>) | null = null;
-    const headers = cohostCode ? { "x-cohost-code": cohostCode } : undefined;
 
     (async () => {
       unsubscribe = await pb.collection("answers").subscribe<AnswerRecord>(
@@ -33,7 +33,7 @@ export function useAnswers(
           if (e.action === "delete") setAll((prev) => prev.filter((x) => x.id !== e.record.id));
           else add([e.record]);
         },
-        { filter: pb.filter("game = {:game}", { game: gameId }), ...(headers ? { headers } : {}) }
+        roomOptions({ filter: pb.filter("game = {:game}", { game: gameId }) })
       );
       if (cancelled) unsubscribe().catch(() => {});
     })().catch((err) => console.error("Failed to subscribe to answers:", err));
@@ -47,7 +47,6 @@ export function useAnswers(
   useEffect(() => {
     if (!gameId || !questionId) return;
     let cancelled = false;
-    const headers = cohostCode ? { "x-cohost-code": cohostCode } : undefined;
     pb.collection("answers")
       .getFullList<AnswerRecord>({
         filter: pb.filter("game = {:game} && question = {:question} && round = {:round}", {
@@ -56,7 +55,6 @@ export function useAnswers(
           round,
         }),
         sort: "created,id",
-        ...(headers ? { headers } : {}),
       })
       .then((list) => {
         if (!cancelled) add(list);

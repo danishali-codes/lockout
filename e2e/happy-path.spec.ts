@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { createGameViaUI, hostOpenFirstQuestion, loginAsHost, openBuzzer, openTv } from "./helpers";
+import { pinFor } from "./helpers";
 
 test("host runs a question and a phone buzz scores on host and TV", async ({ page: host, browser }) => {
   await loginAsHost(host);
@@ -42,7 +43,9 @@ test("a phone can join using a manually entered lowercase code", async ({ page: 
     await expect(phone.getByRole("button", { name: "Join Game" })).toBeDisabled();
     await phone.getByPlaceholder("Enter Game Code").fill(" " + code.toLowerCase() + " ");
     await phone.getByRole("button", { name: "Join Game" }).click();
-    await phone.getByRole("button", { name: "Team 1", exact: true }).click();
+    // The phone lands in the room and joins with the team PIN from the host.
+    await phone.getByLabel("Team PIN").fill((await pinFor(code, "Team 1")).toLowerCase());
+    await phone.getByRole("button", { name: "Join", exact: true }).click();
     await expect(phone.getByText("Team: Team 1")).toBeVisible();
   } finally { await ctx.close(); }
 });
